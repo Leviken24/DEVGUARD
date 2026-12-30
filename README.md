@@ -30,12 +30,25 @@ It covers SQL injection (CWE-89), command injection (CWE-78) and path traversal 
 
 `demo_app` has 15 functions: 10 with a planted bug and 5 safe lookalikes. The answer key is checked against real attacks in the test suite.
 
+From an [Evaluate run on GitHub Actions](https://github.com/Leviken24/DEVGUARD/actions/runs/52752866725) (Qwen3.5-4B, no GPU, about 8 minutes in total):
+
 | Stage | Bugs found | False alarms | Precision | Recall |
 |---|---|---|---|---|
 | Scanners only | 10 of 10 | 5 | 67% | 100% |
-| Scanners + AI triage (Qwen3.5-4B) | 10 of 10 | 1 | 91% | 100% |
+| Scanners + AI triage | 8 of 10 | 1 | 89% | 80% |
+| Scanners + AI triage + attack tests | 10 of 10 | 1 | 91% | 100% |
 
-The AI proposed 11 fixes. The checks proved 7 and rejected 4, so no failing fix would have been shown as working. This was one run on a 4-core machine without a GPU, and the AI step took about 4 minutes. The larger Qwen3.5-9B proved 8 fixes but left 2 false alarms and took 10 minutes, so the smaller model is the default.
+**The AI wrongly called 2 real bugs safe.** The attack tests showed that both could be exploited, so the bot reported them anyway. Without an attack test for those functions, they would have been listed as "probably harmless".
+
+Results vary between runs, even with the same model and code:
+
+| Run | Real bugs the AI called safe | Fixes proposed | Proven | Rejected |
+|---|---|---|---|---|
+| GitHub, Evaluate (above) | 2 | 9 | 5 | 4 |
+| GitHub, [demo pull request](https://github.com/Leviken24/DEVGUARD/pull/1) | 2 | 9 | 6 | 3 |
+| Separate 4-core machine | 0 | 11 | 7 | 4 |
+
+All three runs ended with 10 of 10 bugs reported and 1 false alarm. Every fix that failed the checks was rejected, not shown as working.
 
 These functions were written for this project, along with the rules that find them. The numbers show how the pipeline behaves; they do not predict accuracy on other code.
 
@@ -52,7 +65,7 @@ These functions were written for this project, along with the rules that find th
 - A fix is called "proven" only against the attacks in the test suite. That is strong evidence, not a guarantee.
 - Without an attack test for a function, a fix is labelled "partly checked".
 - The verify job runs the pull request's code, so a malicious author could fake a passing result. Review fixes as you would any other code.
-- The AI is small, so expect some missed fixes and wrong reasons. If it fails to start or answer, the run stops or falls back to scanner findings.
+- The AI is small, so expect missed fixes, wrong reasons and real bugs called safe. Only an attack test can overrule it, so read the "Probably harmless" list too. If it fails to start or answer, the run stops or falls back to scanner findings.
 - The first run downloads about 2.7 GB. Later runs normally use GitHub's cache.
 - Your code stays on the machine running the job, unless you choose a hosted AI service.
 
