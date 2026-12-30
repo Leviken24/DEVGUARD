@@ -3,6 +3,7 @@
 This stage runs the repository's code, so in CI it gets no secrets.
 """
 import os
+import re
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -61,9 +62,14 @@ def _check(root, item, tests, exploit, baseline, config):
         if automatic.get("outcome") == "worked":
             again = (attack(copy, config, [[item["path"], name, item["category"], None, automatic.get("start")]]) or [{}])[0]
             after.append(again.get("outcome") == "blocked")
-            same = _same_answers(automatic.get("normal"), again.get("normal"))
-            if same is not None:
-                checks["same_answer"] = same
+            compared = _compare_answers(automatic.get("normal"), again.get("normal"))
+            if compared:
+                same = [pair for pair in compared if _words(pair[0]) == _words(pair[1])]
+                # Refusing some odd inputs is fine, as with a list of allowed names. Refusing all of them is not.
+                changed = [pair for pair in compared if pair not in same
+                           and not (same and pair[1] and pair[1][0] in (400, 403, 404, 422))]
+                checks["same_answer"] = not changed
+                item["changed_answer"] = [_short(answer) for answer in changed[0]] if changed else None
         if after:
             checks["attack_blocked_after"] = all(after)
 
@@ -75,12 +81,27 @@ def _check(root, item, tests, exploit, baseline, config):
     elif checks.get("attack_worked_before") and (checks.get("tests_pass") or checks.get("same_answer")):
         item["status"] = "proven"
     else:
-        item["status"] = "partly_checked" if checks["scanner_clean"] else "rejected"
+        # A blocked attack says more than a scanner warning, but only a full check counts as proven.
+        item["status"] = "partly_checked" if checks["scanner_clean"] or checks.get("attack_blocked_after") else "rejected"
     return item
 
 
-def _same_answers(before, after):
-    """Do harmless requests get the same answer as before? None if there was no steady, good answer."""
+def _compare_answers(before, after):
+    """(old, new) answers to harmless requests. Leaves out those with no steady, good answer before."""
     after = dict(after or [])
-    pairs = [(answer, after.get(route)) for route, answer in before or [] if answer and answer[0] < 400]
-    return all(old == new for old, new in pairs) if pairs else None
+    return [(answer, after.get(route)) for route, answer in before or [] if answer and answer[0] < 400]
+
+
+def _words(answer):
+    """The answer without its spacing and quotes, which a harmless change may touch."""
+    if not answer:
+        return None
+    # A bound number may arrive in quotes, and that changes nothing.
+    queries = [re.sub(r"['\"\s]", "", query).lower() for query in answer[2]]
+    return answer[0], answer[1].replace("'", '"').split(), queries
+
+
+def _short(answer):
+    if not answer:
+        return "no steady answer"
+    return f"status {answer[0]}: {answer[1][:300]}" + "".join(f"\nSQL: {query[:300]}" for query in answer[2][:3])

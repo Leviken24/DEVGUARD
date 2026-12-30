@@ -28,6 +28,7 @@ from urllib.parse import quote, urlencode
 
 WORD = "dgx7"
 BENIGN = "1"
+HARMLESS = (BENIGN, "2.5", "ab")  # no sensible fix changes what these do
 MAX_ROUTES = 150
 MAX_REQUESTS = 1500
 SECONDS_PER_REQUEST = 5
@@ -63,7 +64,7 @@ def payloads(category, marker, planted):
     if category == "code-injection":
         run = f"__import__('os').mkdir('{marker}')"
         return [run, f"'+str({run})+'", f'"+str({run})+"', f"1\n{run}", f"1;{run}", f"'\n{run}\n'",
-                f"1) or ({run}", run.replace("'", '"')]
+                f"1) or ({run}", f"+({run} or 0)+", run.replace("'", '"')]
     if category == "unsafe-deserialization":
         raw = pickle.dumps(_MakeFolder(marker), 0).decode()
         coded = base64.b64encode(raw.encode()).decode()
@@ -111,7 +112,7 @@ class Watch:
         sys.addaudithook(self._event)
 
     def reset(self):
-        self.sql, self.opened = [], []
+        self.sql, self.queries, self.opened = [], [], []
 
     def _event(self, name, args):
         if not self.active or name not in ("open", "os.remove", "os.rename", "os.listdir", "os.scandir",
@@ -124,6 +125,11 @@ class Watch:
                 # The folders before "../" must exist, or the system would refuse the path.
                 if os.path.isdir(os.path.dirname(os.fspath(path)) or "."):
                     self.opened.append(os.fspath(path))
+
+    def query(self, sql):
+        """SQLite calls this with the values filled in, so a query and its safe version look the same."""
+        if self.active and re.match(r"\s*(SELECT|INSERT|UPDATE|DELETE|REPLACE|WITH)\b", sql, re.I):
+            self.queries.append(" ".join(sql.split()))
 
     def statement(self, sql):
         if self.active:
@@ -165,7 +171,9 @@ def watch_databases(watch):
     def connect(*args, **kwargs):
         if len(args) < 6:
             kwargs.setdefault("factory", Connection)
-        return real(*args, **kwargs)
+        connection = real(*args, **kwargs)
+        connection.set_trace_callback(watch.query)
+        return connection
 
     sqlite3.connect = sqlite3.dbapi2.connect = connect
 
@@ -452,7 +460,12 @@ class Attacker:
         if login:
             self.client = app.test_client()
             login(self.client)
+        from flask import got_request_exception
+        got_request_exception.connect(self._crashed, app)
         app.request_class = recording_request(app.request_class, self.seen, root)
+
+    def _crashed(self, app, exception, **_):
+        self.crash = f"the function crashed with {type(exception).__name__}: {exception}"
 
     def start_watching(self, watch):
         self.watch = watch
@@ -495,6 +508,7 @@ class Attacker:
             return None
 
         self.sent += 1
+        self.crash = ""
         self.watch.reset()
         response = None
         try:
@@ -512,6 +526,14 @@ class Attacker:
                 for key in groups.get("cookie", {}):
                     self.client.delete_cookie(key)
         return ran, response
+
+    def answer(self, method, url, inputs):
+        """[status, page or reason for the crash, SQL that ran]"""
+        response = self.send(method, url, inputs)[1]
+        if response is None:
+            return None
+        text = self.crash if response.status_code == 500 and self.crash else response.get_data(as_text=True)
+        return [response.status_code, text, self.watch.queries[:20]]
 
     def proof(self, response):
         if self.category == "sql-injection":
@@ -642,10 +664,11 @@ class Attacker:
         normal = []
         for rule, method, known, _ in targets:
             plain = {k: v for k, v in known.items() if not k[0].endswith("-name")}
-            answers = [self.send(method, self.url(rule, {}), plain)[1] for _ in range(2)]
-            pages = [(a.status_code, a.get_data(as_text=True)) if a is not None else None for a in answers]
-            # Only an answer that is the same every time can show that a fix kept it.
-            normal.append([f"{method} {rule.rule}", list(pages[0]) if pages[0] and pages[0] == pages[1] else None])
+            samples = [(f"with {text}", {k: text for k in plain}) for text in HARMLESS] + [("without input", {})]
+            for name, inputs in samples:
+                pages = [self.answer(method, self.url(rule, {}), inputs) for _ in range(2)]
+                # Only an answer that is the same every time can show that a fix kept it.
+                normal.append([f"{method} {rule.rule} {name}", pages[0] if pages[0] and pages[0] == pages[1] else None])
         found = self.try_payloads(targets)
         if not found.get("proof") and self.line and not self.lines & self.statement_lines():
             # A check on another input may have stopped every attack, so go on from inputs that pass it.

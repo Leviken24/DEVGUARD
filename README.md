@@ -58,8 +58,9 @@ pull request
                 Then a copy of the app is attacked: every changed route, six kinds of bug.
   -> 2. Fix.    The AI writes a fix for each bug. It judges only what no attack could reach.
   -> 3. Prove.  The same attacks run against the fixed copy.
-                Harmless requests must get the same answer as before, and the tests must pass.
-  -> 4. Retry.  If a fix failed, the AI is told which check failed and tries once more.
+                Harmless requests must get the same answer and run the same SQL as before,
+                and the tests must pass.
+  -> 4. Retry.  If a fix failed, the AI is told exactly what went wrong and tries once more.
   -> 5. Report. One comment and the Security tab. A person decides what to merge.
 ```
 
@@ -77,7 +78,7 @@ The AI never decides whether its own fix works, and it cannot hide a bug: withou
 
 ## Results on the demo app
 
-`demo_app` has 22 functions: 14 with a planted bug and 8 safe lookalikes. From an [Evaluate run on GitHub Actions](https://github.com/Leviken24/DEVGUARD/actions/runs/52765826962) with no GPU:
+`demo_app` has 22 functions: 14 with a planted bug and 8 safe lookalikes. From an [Evaluate run on GitHub Actions](https://github.com/Leviken24/DEVGUARD/actions/runs/52787199343) with no GPU:
 
 | Stage | Bugs found | False alarms |
 |---|---|---|
@@ -86,7 +87,8 @@ The AI never decides whether its own fix works, and it cannot hide a bug: withou
 | What the bot reports in the end | 14 of 14 | 0 |
 
 - **The attacks also found 2 bugs nobody planted:** path traversal in `count_lines`, and cross-site scripting in `greet`, which was written as a safe example of something else.
-- **Fixes are the weak spot.** Of those 16 bugs, 9 got a proven fix, one of them on the second try. 5 fixes were rejected, because the attack still worked, and 2 bugs got no usable fix. Rejected fixes are never shown.
+- **Fixes are the weak spot.** Of those 16 bugs, 10 got a proven fix. The other 6 fixes were rejected, because the attack still worked or normal behaviour changed. Rejected fixes are never shown.
+- **On 24 other small bugs**, written for this and kept aside until the end, the AI got 15 usable fixes that kept the feature working. Two more fixes were shown but changed the feature: one allowed too few column names, and one ignored the input. The second kind is now refused.
 - The AI's answers vary between runs, so expect these fix counts to move a little.
 
 This app was written for this project, so these numbers show how the pipeline behaves, not how it does on other code.
@@ -108,7 +110,7 @@ This app was written for this project, so these numbers show how the pipeline be
 - **It does not look for** missing permission checks, bugs that need several requests, or stored cross-site scripting.
 - The code under test could fake a passing result on purpose. Review fixes as you would any other code.
 - Attack requests are real requests to your app. If the app calls outside services while handling them, those calls happen too, so do not give this workflow any keys.
-- The AI is small. Expect missed fixes, and read the ones it gives you.
+- The AI is small. Expect missed fixes, and read the ones it gives you. A wrong fix can get through, for example one whose list of allowed names is too short.
 - The first run downloads about 2.7 GB. Later runs normally use GitHub's cache. If nothing is found, the AI is not started at all.
 
 ## Run it locally (optional, Linux or macOS)
