@@ -16,10 +16,10 @@ dev = ["pytest", "flask", "pyyaml"]
 devguard = "devguard.cli:main"
 
 [tool.setuptools]
-packages = ["devguard"]
+packages = ["devguard", "devguard.rules"]
 
 [tool.setuptools.package-data]
-devguard = ["rules/*.yml"]
+"devguard.rules" = ["*.yml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "demo_app/tests"]
