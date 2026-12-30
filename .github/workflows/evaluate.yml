@@ -27,7 +27,7 @@ jobs:
             ~/.cache/devguard-model/model.gguf
           key: devguard-model-${{ hashFiles('scripts/start_model.sh') }}
       - run: bash scripts/start_model.sh
-      - run: devguard propose demo_app/app.py --out out/proposals.json
+      - run: devguard propose demo_app/app.py demo_app/more.py --out out/proposals.json
       - uses: actions/upload-artifact@v7
         with:
           name: proposals
@@ -49,6 +49,61 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: proposals
+          path: out
+      - run: pip install -q . -r requirements.txt
+      - run: devguard verify --in out/proposals.json --out out/results.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: first-results
+          path: out/results.json
+
+  retry:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -q .
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/devguard-model/server.tar.gz
+            ~/.cache/devguard-model/model.gguf
+          key: devguard-model-${{ hashFiles('scripts/start_model.sh') }}
+      - run: bash scripts/start_model.sh
+      - uses: actions/download-artifact@v8
+        with:
+          name: first-results
+          path: out
+      - run: devguard retry --in out/results.json --out out/proposals.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: second-proposals
+          path: out/proposals.json
+
+  verify_again:
+    needs: retry
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v8
+        with:
+          name: second-proposals
           path: out
       - run: pip install -q . -r requirements.txt
       - run: devguard verify --in out/proposals.json --out out/results.json

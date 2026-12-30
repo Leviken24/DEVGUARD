@@ -13,5 +13,12 @@
   "view_log":        {"vulnerable": true,  "category": "path-traversal"},
   "read_note":       {"vulnerable": true,  "category": "path-traversal"},
   "avatar":          {"vulnerable": false, "category": "path-traversal"},
-  "report":          {"vulnerable": false, "category": "path-traversal"}
+  "report":          {"vulnerable": false, "category": "path-traversal"},
+  "hello":           {"vulnerable": true,  "category": "cross-site-scripting"},
+  "show_comment":    {"vulnerable": true,  "category": "cross-site-scripting"},
+  "badge":           {"vulnerable": false, "category": "cross-site-scripting"},
+  "calculate":       {"vulnerable": true,  "category": "code-injection"},
+  "total":           {"vulnerable": false, "category": "code-injection"},
+  "import_settings": {"vulnerable": true,  "category": "unsafe-deserialization"},
+  "load_session":    {"vulnerable": false, "category": "unsafe-deserialization"}
 }

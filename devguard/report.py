@@ -40,7 +40,7 @@ def fenced(text, language):
 def comment(items):
     lines = [MARKER, "## AI-DevGuard", ""]
     if not items:
-        return "\n".join(lines + ["No SQL injection, command injection or path traversal found in the changed files."])
+        return "\n".join(lines + ["No known kind of security bug found in the changed files."])
     order = list(TITLES)
     items = sorted(items, key=lambda i: order.index(i["status"]))
     hidden = [i for i in items if i["status"] in ("dismissed", "not_reproduced")]
@@ -58,6 +58,8 @@ def comment(items):
             lines.append(f"- {'✅' if value else '❌'} {CHECKS[key][0 if value else 1]}")
         if item["note"]:
             lines.append(f"- {clean(item['note'])}")
+        if item.get("tries", 1) > 1 and item["fix"]:
+            lines.append("- This is the AI's second try, after the first fix failed or was missing.")
         # A rejected fix is never shown: someone might paste it.
         if item["fix"] and item["status"] in ("proven", "partly_checked"):
             if item["status"] == "partly_checked":
@@ -98,8 +100,10 @@ def evaluation(items, truth, model):
              f"| Scanners only | {_scores(found, bugs)} |"]
     if triaged:
         lines.append(f"| Scanners + AI triage | {_scores(kept, bugs)} |")
+        shown = {key(i) for i in items if i["status"] not in ("dismissed", "not_reproduced")} & known
+        lines.append(f"| Scanners + AI triage + attack tests | {_scores(shown, bugs)} |")
     lines += ["", f"- Findings reviewed by the AI: {triaged} of {len(items)}",
-              f"- Fixes proposed: {proposed}", f"- Fixes proven: {count('proven')}",
+              f"- Fixes proposed: {proposed}", f"- Fixes proven: {count('proven')}, of which {sum(i['status'] == 'proven' and i.get('tries', 1) > 1 for i in items)} on the second try",
               f"- Fixes rejected by the checks: {count('rejected')}",
               f"- Real bugs the AI wrongly dismissed: {len(found & bugs) - len(kept & bugs)}"]
     if not triaged:

@@ -11,16 +11,49 @@ rules:
       - pattern: flask.request.args
       - pattern: flask.request.form
       - pattern: flask.request.values
+      - pattern: flask.request.files
       - pattern: flask.request.json
+      - pattern: flask.request.data
       - pattern: flask.request.cookies
       - pattern: flask.request.headers
+      - pattern: flask.request.query_string
+      - pattern: flask.request.path
+      - pattern: flask.request.full_path
+      - pattern: flask.request.url
+      - pattern: flask.request.view_args
       - pattern: flask.request.get_json(...)
+      - pattern: flask.request.get_data(...)
+      # An object built around the whole request can hand out any part of it.
+      - pattern: $WRAP(..., flask.request, ...)
+      # Text taken from the address: /files/<name>
+      - patterns:
+          - pattern-inside: |
+              @$APP.$ROUTE($PATH, ...)
+              def $VIEW(..., $ARG, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $ROUTE
+              regex: ^(route|get|post|put|patch|delete)$
+          - metavariable-regex:
+              metavariable: $PATH
+              regex: .*<(?!int:|float:|uuid:)[^>]*>.*
+          - focus-metavariable: $ARG
+    pattern-propagators: &steps
+      # Semgrep loses track of data in containers unless told about them.
+      - {pattern: "$TO.append($FROM)", from: $FROM, to: $TO}
+      - {pattern: "$TO.extend($FROM)", from: $FROM, to: $TO}
+      - {pattern: "$TO.insert($I, $FROM)", from: $FROM, to: $TO}
+      - {pattern: "$TO.add($FROM)", from: $FROM, to: $TO}
+      - {pattern: "$TO.update($FROM)", from: $FROM, to: $TO}
+      - {pattern: "$TO.set(..., $FROM)", from: $FROM, to: $TO}
+      - {pattern: "$TO.write($FROM)", from: $FROM, to: $TO}
     pattern-sinks:
       - patterns:
           - pattern-either:
               - pattern: $DB.execute($Q, ...)
               - pattern: $DB.executemany($Q, ...)
               - pattern: $DB.executescript($Q, ...)
+              - pattern: sqlalchemy.text($Q, ...)
           - focus-metavariable: $Q
   - id: command-injection
     mode: taint
@@ -28,25 +61,135 @@ rules:
     severity: ERROR
     message: Request data reaches a system shell.
     pattern-sources: *sources
+    pattern-propagators: *steps
     pattern-sinks:
       - patterns:
           - pattern-either:
               - pattern: os.system($C)
               - pattern: os.popen($C, ...)
+              - pattern: subprocess.getoutput($C, ...)
+              - pattern: subprocess.getstatusoutput($C, ...)
               - pattern: subprocess.$F($C, ..., shell=True, ...)
+              - pattern: asyncio.create_subprocess_shell($C, ...)
           - focus-metavariable: $C
+      # A shell started by hand: ["sh", "-c", command]
+      - patterns:
+          - pattern: subprocess.$F([..., $SHELL, "-c", ..., $C, ...], ...)
+          - metavariable-regex:
+              metavariable: $SHELL
+              regex: .*(sh|cmd(\.exe)?)['"]?$
+          - focus-metavariable: $C
+      - patterns:
+          - pattern-inside: |
+              $ARGS.append("-c")
+              ...
+              subprocess.$F($ARGS, ...)
+          - pattern: subprocess.$F($ARGS, ...)
+          - focus-metavariable: $ARGS
   - id: path-traversal
     mode: taint
     languages: [python]
     severity: ERROR
-    message: Request data chooses which file is opened.
+    message: Request data chooses which file is used.
     pattern-sources: *sources
+    pattern-propagators: *steps
     pattern-sinks:
       - patterns:
           - pattern-either:
               - pattern: open($P, ...)
+              - pattern: io.open($P, ...)
+              - pattern: codecs.open($P, ...)
+              - pattern: os.open($P, ...)
+              - pattern: os.remove($P, ...)
+              - pattern: os.unlink($P, ...)
+              - pattern: os.listdir($P)
+              - pattern: os.path.exists($P)
+              - pattern: os.path.isfile($P)
+              - pattern: shutil.$COPY($P, ...)
+              - pattern: shutil.$COPY($SRC, $P, ...)
+              - pattern: $P.exists()
+              - pattern: $P.is_file()
+              - pattern: $P.unlink(...)
               - pattern: $P.read_text(...)
               - pattern: $P.read_bytes(...)
+              - pattern: $P.write_text(...)
+              - pattern: $P.write_bytes(...)
               - pattern: $P.open(...)
+              - pattern: $UPLOAD.save($P, ...)
               - pattern: flask.send_file($P, ...)
           - focus-metavariable: $P
+  - id: cross-site-scripting
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: Request data is put into an HTML page without escaping.
+    pattern-sources: *sources
+    pattern-propagators: *steps
+    pattern-sanitizers: &escaped
+      - pattern: markupsafe.escape(...)
+      - pattern: html.escape(...)
+      - pattern: flask.jsonify(...)
+      - pattern: flask.render_template(...)
+      - pattern: flask.url_for(...)
+      - pattern: urllib.parse.quote(...)
+      - pattern: int(...)
+      - pattern: float(...)
+      - pattern: len(...)
+    pattern-sinks:
+      - patterns:
+          - pattern: flask.render_template_string($H, ...)
+          - focus-metavariable: $H
+      - patterns:
+          - pattern: markupsafe.Markup($H)
+          - focus-metavariable: $H
+      # HTML put together by hand: f"<p>{x}</p>", "<p>" + x, "<p>%s</p>" % x
+      - patterns:
+          - pattern: f"...{$X}..."
+          - pattern-regex: (?i)f["']{1,3}[^\n]*<[a-z!/][^\n]*
+          - focus-metavariable: $X
+      - patterns:
+          - pattern-either:
+              - pattern: $HTML + $X
+              - pattern: $HTML % $X
+              - pattern: $HTML.format(..., $X, ...)
+          - metavariable-regex:
+              metavariable: $HTML
+              regex: (?is).*<[a-z!/].*
+          - focus-metavariable: $X
+  - id: code-injection
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: Request data is run as Python code.
+    pattern-sources: *sources
+    pattern-propagators: *steps
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: eval($C, ...)
+              - pattern: exec($C, ...)
+              - pattern: compile($C, ...)
+          - focus-metavariable: $C
+  - id: unsafe-deserialization
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: Request data is loaded in a format that can run code.
+    pattern-sources: *sources
+    pattern-propagators: *steps
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: pickle.loads($D, ...)
+              - pattern: pickle.load($D, ...)
+              - pattern: dill.loads($D, ...)
+              - pattern: marshal.loads($D, ...)
+              - pattern: jsonpickle.decode($D, ...)
+              - pattern: yaml.unsafe_load($D)
+              - pattern: yaml.full_load($D)
+              - patterns:
+                  - pattern: yaml.load($D, ...)
+                  - pattern-not: yaml.load($D, Loader=yaml.SafeLoader)
+                  - pattern-not: yaml.load($D, yaml.SafeLoader)
+                  - pattern-not: yaml.load($D, Loader=yaml.CSafeLoader)
+          - focus-metavariable: $D

@@ -40,7 +40,8 @@ def verify(root, items):
     config = load_config(root)
     tests, exploit = config.get("test_command"), config.get("exploit_command")
     baseline = _run(tests, root) if tests else None
-    return [_check(root, item, tests, exploit, baseline) for item in items]
+    # Items that already have a status were settled in an earlier round.
+    return [item if "status" in item else _check(root, item, tests, exploit, baseline) for item in items]
 
 
 def _check(root, item, tests, exploit, baseline):
@@ -51,7 +52,7 @@ def _check(root, item, tests, exploit, baseline):
     if before in (0, 1):
         checks["attack_worked_before"] = before == 1
 
-    if item["verdict"] == "false_positive":
+    if item["verdict"] == "false_positive" and not item["fix"]:
         item["status"] = "dismissal_overruled" if before == 1 else "dismissed"
         return item
     if not item["fix"]:
@@ -76,12 +77,12 @@ def _check(root, item, tests, exploit, baseline):
             checks["attack_blocked_after"] = _run(exploit, copy, name) == 0
 
     # A scanner may still flag a correct fix, so with an attack test the attack decides.
-    if checks.get("tests_pass") is False or checks.get("attack_blocked_after") is False:
+    if checks.get("attack_worked_before") is False:
+        item["status"] = "not_reproduced"
+    elif checks.get("tests_pass") is False or checks.get("attack_blocked_after") is False:
         item["status"] = "rejected"
     elif checks.get("attack_worked_before") and checks.get("tests_pass"):
         item["status"] = "proven"
-    elif checks.get("attack_worked_before") is False:
-        item["status"] = "not_reproduced"
     else:
         item["status"] = "partly_checked" if checks["scanner_clean"] else "rejected"
     return item

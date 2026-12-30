@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 dependencies = ["semgrep", "bandit"]
 
 [project.optional-dependencies]
-dev = ["pytest", "flask"]
+dev = ["pytest", "flask", "pyyaml"]
 
 [project.scripts]
 devguard = "devguard.cli:main"

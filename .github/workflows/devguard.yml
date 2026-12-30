@@ -1,6 +1,6 @@
 name: DevGuard
 
-# Three jobs, so that no job both holds a useful token and runs the pull request's code.
+# Separate jobs, so that no job both holds a useful token and runs the pull request's code.
 on:
   pull_request:
     paths: ["**.py"]
@@ -75,11 +75,81 @@ jobs:
       - run: devguard verify --root target --in out/proposals.json --out out/results.json
       - uses: actions/upload-artifact@v7
         with:
+          name: first-results
+          path: out/results.json
+
+  retry: # The AI tries once more on fixes that failed. Never runs the code.
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: target
+          fetch-depth: 2
+          persist-credentials: false
+      # DevGuard itself comes from the base branch, so a pull request cannot change its own reviewer.
+      - uses: actions/checkout@v7
+        with:
+          path: tool
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -q ./tool
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/devguard-model/server.tar.gz
+            ~/.cache/devguard-model/model.gguf
+          key: devguard-model-${{ hashFiles('tool/scripts/start_model.sh') }}
+      - run: bash tool/scripts/start_model.sh
+      - uses: actions/download-artifact@v8
+        with:
+          name: first-results
+          path: out
+      - run: devguard retry --root target --in out/results.json --out out/proposals.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: second-proposals
+          path: out/proposals.json
+
+  verify_again: # Same rules as verify: no secrets and no write access.
+    needs: retry
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: target
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: tool
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v8
+        with:
+          name: second-proposals
+          path: out
+      - run: pip install -q ./tool
+      - run: if [ -f target/requirements.txt ]; then pip install -q -r target/requirements.txt; fi
+      - run: devguard verify --root target --in out/proposals.json --out out/results.json
+      - uses: actions/upload-artifact@v7
+        with:
           name: results
           path: out/results.json
 
   comment: # Can write to the pull request. Treats the results as plain data.
-    needs: verify
+    needs: verify_again
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

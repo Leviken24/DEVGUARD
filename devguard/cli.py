@@ -6,7 +6,7 @@ from pathlib import Path
 
 from . import report
 from .llm import DEFAULT_MODEL, LLM
-from .propose import propose
+from .propose import propose, retry
 from .scan import ScanError, python_files, scan
 from .verify import verify
 
@@ -50,6 +50,7 @@ def main(argv=None):
     command("scan", "list scanner findings", takes_files=True)
     command("propose", "scan, then ask the AI for verdicts and fixes", takes_files=True)
     command("verify", "test every proposed fix (runs the repo's own code)", takes_input=True)
+    command("retry", "ask the AI again about fixes that failed", takes_input=True)
     command("report", "write the pull request comment", takes_input=True)
     command("evaluate", "score results against an answer key", takes_input=True).add_argument(
         "--truth", required=True)
@@ -67,6 +68,10 @@ def main(argv=None):
             data = _read(args.input)
             data["items"] = verify(args.root, data["items"])
             _write(args.out, json.dumps(data, indent=2))
+        elif args.command == "retry":
+            data = _read(args.input)
+            data["items"] = retry(args.root, data["items"], LLM())
+            _write(args.out, json.dumps(data, indent=2))
         elif args.command == "report":
             _write(args.out, report.comment(_read(args.input)["items"]))
         elif args.command == "evaluate":
@@ -74,7 +79,9 @@ def main(argv=None):
             _write(args.out, report.evaluation(data["items"], _read(args.truth),
                                                data.get("model", DEFAULT_MODEL)))
         else:
-            _write(args.out, report.comment(verify(args.root, propose(args.root, _find(args), LLM()))))
+            llm = LLM()
+            items = verify(args.root, propose(args.root, _find(args), llm))
+            _write(args.out, report.comment(verify(args.root, retry(args.root, items, llm))))
     except ScanError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
