@@ -98,7 +98,7 @@ def _words(answer):
         return None
     # A bound number may arrive in quotes, and that changes nothing.
     queries = [re.sub(r"['\"\s]", "", query).lower() for query in answer[2]]
-    return answer[0], answer[1].split(), queries
+    return answer[0], answer[1].replace("'", '"').split(), queries
 
 
 def _short(answer):

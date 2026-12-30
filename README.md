@@ -58,8 +58,9 @@ pull request
                 Then a copy of the app is attacked: every changed route, six kinds of bug.
   -> 2. Fix.    The AI writes a fix for each bug. It judges only what no attack could reach.
   -> 3. Prove.  The same attacks run against the fixed copy.
-                Harmless requests must get the same answer as before, and the tests must pass.
-  -> 4. Retry.  If a fix failed, the AI is told which check failed and tries once more.
+                Harmless requests must get the same answer and run the same SQL as before,
+                and the tests must pass.
+  -> 4. Retry.  If a fix failed, the AI is told exactly what went wrong and tries once more.
   -> 5. Report. One comment and the Security tab. A person decides what to merge.
 ```
 
@@ -108,7 +109,7 @@ This app was written for this project, so these numbers show how the pipeline be
 - **It does not look for** missing permission checks, bugs that need several requests, or stored cross-site scripting.
 - The code under test could fake a passing result on purpose. Review fixes as you would any other code.
 - Attack requests are real requests to your app. If the app calls outside services while handling them, those calls happen too, so do not give this workflow any keys.
-- The AI is small. Expect missed fixes, and read the ones it gives you.
+- The AI is small. Expect missed fixes, and read the ones it gives you. A wrong fix can get through, for example one whose list of allowed names is too short.
 - The first run downloads about 2.7 GB. Later runs normally use GitHub's cache. If nothing is found, the AI is not started at all.
 
 ## Run it locally (optional, Linux or macOS)

@@ -70,6 +70,9 @@ def replace_function(source, name, new_code, imports=()):
         raise PatchError("the fix changed the function's name, arguments or decorators")
 
     mistake = _common_mistake(body[0])
+    ignored = _inputs(old, used=True) & _inputs(body[0], used=False)
+    if ignored:
+        raise PatchError(f"{', '.join(sorted(ignored))} is read from the request but no longer used, so the feature is lost")
     if mistake and mistake != _common_mistake(old):
         raise PatchError(mistake)
 
@@ -106,6 +109,14 @@ def replace_function(source, name, new_code, imports=()):
     return result
 
 
+def _inputs(node, used):
+    """Variables filled from the request that the function uses later, or never uses."""
+    filled = {t.id for n in ast.walk(node) if isinstance(n, ast.Assign) and "request" in ast.unparse(n.value)
+              for t in n.targets if isinstance(t, ast.Name)}
+    loaded = {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+    return filled & loaded if used else filled - loaded
+
+
 def _common_mistake(node):
     """Fixes that look right but cannot work. Saying so at once is cheaper than testing them."""
     inside_f = {id(part) for n in ast.walk(node) if isinstance(n, ast.JoinedStr) for part in ast.walk(n)}
@@ -119,9 +130,9 @@ def _common_mistake(node):
                     "Keep the command as one string and wrap each input in shlex.quote(), or do that step in Python")
         if not (isinstance(n, ast.Constant) and isinstance(n.value, str)):
             continue
-        if re.search(r"(?i)\b(ORDER|GROUP) BY\s+(\?|%s|:\w)", n.value):
+        if re.search(r"(?i)\b(ORDER|GROUP) BY\s+[\w., ]*(\?|%s|:\w)", n.value):
             return ("a bound value after ORDER BY or GROUP BY is a constant, so nothing is sorted. "
-                    "Check the column name against a fixed set instead")
+                    "Check the column name or the direction against a fixed set instead")
         if re.search(r"(?i)\bIN\s*\(\s*(\?|%s)\s*\)", n.value):
             return 'IN (?) takes one value only. Use ",".join("?" * len(values)) to make one "?" for each value'
         field = re.search(r"(?<!\{)\{(\w+)\}(?!\})", n.value)

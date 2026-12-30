@@ -56,3 +56,10 @@ def test_common_mistakes_are_explained_at_once(line, reason):
     source = "import ast\ndb = None\n\n\ndef f(a):\n    return a\n"
     with pytest.raises(PatchError, match=reason):
         replace_function(source, "f", f"def f(a):\n    return {line}")
+
+
+def test_a_fix_may_not_ignore_the_input():
+    source = "def f():\n    a = request.args['a']\n    return eval(a)\n"
+    with pytest.raises(PatchError, match="a is read from the request but no longer used"):
+        replace_function(source, "f", "def f():\n    a = request.args['a']\n    return 9")
+    assert "int(a)" in replace_function(source, "f", "def f():\n    a = request.args['a']\n    return int(a)")
