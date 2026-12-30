@@ -60,6 +60,10 @@ def login():
 }
 
 SECOND = {
+    # Different from the first try, but just as broken.
+    "login": ('''@bp.post("/login")
+def login():
+    abort(403)''', []),
     "get_order": ('''@bp.get("/order")
 def get_order():
     order_id = request.args.get("id", "0")

@@ -29,3 +29,30 @@ def test_accepts_code_fence():
 def test_unsafe_patches_are_refused(code, imports):
     with pytest.raises(PatchError):
         replace_function(SRC, "f", code, imports)
+
+
+def test_answers_that_repeat_the_file_are_accepted():
+    source = "import os\nX = 1\n\n\ndef f(a):\n    return a\n"
+    answer = "import os\nimport html\nX = 2\n\ndef f(a):\n    return html.escape(a)"
+    assert replace_function(source, "f", answer) == \
+        "import os\nimport html\nX = 1\n\n\ndef f(a):\n    return html.escape(a)\n"
+
+
+def test_forgotten_imports_and_sorting_by_a_constant_are_refused():
+    source = "import re\n\n\ndef f(a):\n    return a\n"
+    with pytest.raises(PatchError, match="html is used but not defined"):
+        replace_function(source, "f", "def f(a):\n    return html.escape(a)")
+    with pytest.raises(PatchError, match="nothing is sorted"):
+        replace_function(source, "f", "def f(a):\n    return db.execute('SELECT 1 ORDER BY ?', a)")
+
+
+@pytest.mark.parametrize("line, reason", [
+    ("db.execute('SELECT 1 ORDER BY {a}')", "no f in front"),
+    ("db.execute('SELECT 1 WHERE x IN (?)', a)", "one value only"),
+    ("subprocess.run(['ls', a, '|', 'wc'])", "has no shell"),
+    ("int(ast.literal_eval(a + '* 2'))", "cannot calculate"),
+])
+def test_common_mistakes_are_explained_at_once(line, reason):
+    source = "import ast\ndb = None\n\n\ndef f(a):\n    return a\n"
+    with pytest.raises(PatchError, match=reason):
+        replace_function(source, "f", f"def f(a):\n    return {line}")

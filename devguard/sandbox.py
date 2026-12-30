@@ -31,7 +31,8 @@ def run(command, cwd, function="", timeout=180, **extra):
     env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "TEMP", "TMP", "LANG") if k in os.environ}
     env.update(PYTHONDONTWRITEBYTECODE="1", HOME=str(cwd), **extra)
     try:
-        return subprocess.run(command, cwd=cwd, env=env, capture_output=True, timeout=timeout).returncode
+        return subprocess.run(command, cwd=cwd, env=env, capture_output=True, timeout=timeout,
+                              stdin=subprocess.DEVNULL).returncode
     except subprocess.TimeoutExpired:
         return None
 

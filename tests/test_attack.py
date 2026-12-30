@@ -108,3 +108,36 @@ def test_a_fix_can_be_proven_without_any_tests(tmp_path):
     assert good["checks"]["same_answer"] is True and good["checks"]["attack_blocked_after"] is True
     assert weak["status"] == "rejected" and weak["checks"]["attack_blocked_after"] is False
     assert broken["status"] == "rejected" and broken["checks"]["same_answer"] is False
+
+
+def test_a_wrong_fix_for_odd_but_harmless_input_is_rejected(tmp_path):
+    code = '@app.get("/f")\ndef f():\n    return jsonify(int(eval(request.args.get("a", "1") + " * 100")))\n'
+    result = run(tmp_path, code, "f", "code-injection")
+    item = {"id": "x", "path": "app.py", "function": "f", "category": "code-injection", "verdict": "real",
+            "attack": result, "note": "", "reason": ""}
+    fix = lambda text: {**item, "fix": {"code": f'@app.get("/f")\ndef f():\n    a = request.args.get("a", "1")\n    '
+                                                f'return jsonify({text})', "imports": []}}
+    good, rounded, crashing = verify(tmp_path, json.loads(json.dumps([
+        fix("int(float(a) * 100)"), fix("int(float(a)) * 100"), fix("int(a) * 100")])))
+    assert good["status"] == "proven"
+    assert rounded["status"] == "rejected" and "250" in rounded["changed_answer"][0]
+    assert crashing["status"] == "rejected" and "ValueError" in crashing["changed_answer"][1]
+
+
+def test_a_fix_that_changes_the_query_is_rejected_even_with_an_empty_table(tmp_path):
+    query = "SELECT * FROM (SELECT 1 AS x) WHERE x LIKE "
+    code = f'''@app.get("/f")
+def f():
+    a = request.args.get("a", "")
+    return jsonify(sqlite3.connect(":memory:").execute(f"{query}'z%{{a}}%'").fetchall())
+'''
+    result = run(tmp_path, code, "f", "sql-injection")
+    item = {"id": "x", "path": "app.py", "function": "f", "category": "sql-injection", "verdict": "real",
+            "attack": result, "note": "", "reason": ""}
+    fix = lambda value: {**item, "fix": {"code": f'''@app.get("/f")
+def f():
+    a = request.args.get("a", "")
+    return jsonify(sqlite3.connect(":memory:").execute("{query}?", ({value},)).fetchall())''', "imports": []}}
+    good, lost = verify(tmp_path, json.loads(json.dumps([fix('f"z%{a}%"'), fix("a")])))
+    assert good["status"] == "proven", good
+    assert lost["status"] == "rejected" and "SQL: SELECT" in lost["changed_answer"][0]

@@ -27,15 +27,16 @@ class LLM:
         self.calls = 0
         self.down = None
 
-    def ask(self, system, user):
-        """Return the model's answer as a dict."""
+    def ask(self, system, user, length=2000, temperature=0):
+        """Return the model's answer as a dict. `length` is the most tokens it may write."""
         if self.down:
             raise LLMUnavailable(self.down)
-        body = json.dumps({
-            "model": self.model, "temperature": 0, "max_tokens": int(os.environ.get("DEVGUARD_MAX_TOKENS") or 2000),
+        question = {
+            "model": self.model, "temperature": temperature, "max_tokens": int(os.environ.get("DEVGUARD_MAX_TOKENS") or length),
             "response_format": {"type": "json_object"},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        }).encode()
+        }
+        body = json.dumps(question).encode()
         saved = self.cache / (hashlib.sha256(self.url.encode() + body).hexdigest() + ".json") if self.cache else None
         if saved and saved.exists():
             return json.loads(saved.read_text(encoding="utf-8"))
@@ -43,6 +44,8 @@ class LLM:
             try:
                 answer = json.loads(self._post(body))
             except ValueError:
+                # Small models sometimes repeat themselves without end. The same question would do it again.
+                body = json.dumps({**question, "temperature": 0.5}).encode()
                 continue
             if isinstance(answer, dict):
                 if saved:

@@ -103,6 +103,8 @@ def comment(items):
             lines.append(f"- {clean(item['note'])}")
         if item.get("tries", 1) > 1 and item["fix"]:
             lines.append("- This is the AI's second try, after the first fix failed or was missing.")
+        if item["fix"] and re.search(r"not in [\[({]", item["fix"]["code"]) and item["status"] in ("proven", "partly_checked"):
+            lines.append("- The fix allows only a fixed list of values. Check that the list is complete.")
         # A rejected fix is never shown: someone might paste it.
         if item["fix"] and item["status"] in ("proven", "partly_checked"):
             if item["status"] == "partly_checked":
