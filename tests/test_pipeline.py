@@ -138,6 +138,14 @@ def test_ai_cannot_wave_through_an_exploitable_bug(ai, findings):
     assert [r["status"] for r in results] == ["dismissal_overruled", "dismissed"]
 
 
+def test_ai_alone_cannot_hide_a_finding(ai, tmp_path):
+    (tmp_path / "a.py").write_text("from flask import request\n\n\ndef f():\n    return open(request.args['a'])\n")
+    ai.verdicts = {"f": "false_positive"}
+    results = verify(tmp_path, propose(tmp_path, scan(tmp_path, ["a.py"]), ai.llm))
+    assert [r["status"] for r in results] == ["unconfirmed"]
+    assert "1 to review" in comment(results) and "Check it yourself" in comment(results)
+
+
 def test_failed_fixes_get_one_more_try(ai, findings):
     ai.verdicts = {"banner": "false_positive"}
     chosen = [findings[n] for n in ("ping", "get_order", "login", "banner")]

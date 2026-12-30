@@ -9,6 +9,7 @@ TITLES = {
     "no_fix": "Needs a manual fix",
     "dismissal_overruled": "AI said safe, but the attack works",
     "not_reproduced": "Could not reproduce",
+    "unconfirmed": "AI thinks this is safe, but nothing confirms it",
     "dismissed": "Probably a false alarm",
 }
 CHECKS = {
@@ -56,6 +57,8 @@ def comment(items):
             lines += [f"**AI's view:** {clean(item['reason'])}", ""]
         for key, value in item["checks"].items():
             lines.append(f"- {'✅' if value else '❌'} {CHECKS[key][0 if value else 1]}")
+        if item["status"] == "unconfirmed":
+            lines.append("- There is no attack test for this function, and the AI is often wrong. Check it yourself.")
         if item["note"]:
             lines.append(f"- {clean(item['note'])}")
         if item.get("tries", 1) > 1 and item["fix"]:

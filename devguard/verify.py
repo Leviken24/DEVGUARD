@@ -53,7 +53,8 @@ def _check(root, item, tests, exploit, baseline):
         checks["attack_worked_before"] = before == 1
 
     if item["verdict"] == "false_positive" and not item["fix"]:
-        item["status"] = "dismissal_overruled" if before == 1 else "dismissed"
+        # The AI's word alone is not enough to hide a finding.
+        item["status"] = {1: "dismissal_overruled", 0: "dismissed"}.get(before, "unconfirmed")
         return item
     if not item["fix"]:
         item["status"] = "no_fix"
