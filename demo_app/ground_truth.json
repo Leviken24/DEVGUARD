@@ -1,0 +1,17 @@
+{
+  "find_user":       {"vulnerable": true,  "category": "sql-injection"},
+  "login":           {"vulnerable": true,  "category": "sql-injection"},
+  "search_products": {"vulnerable": true,  "category": "sql-injection"},
+  "get_order":       {"vulnerable": true,  "category": "sql-injection"},
+  "list_products":   {"vulnerable": false, "category": "sql-injection"},
+  "count_rows":      {"vulnerable": false, "category": "sql-injection"},
+  "ping":            {"vulnerable": true,  "category": "command-injection"},
+  "banner":          {"vulnerable": true,  "category": "command-injection"},
+  "count_lines":     {"vulnerable": true,  "category": "command-injection"},
+  "greet":           {"vulnerable": false, "category": "command-injection"},
+  "download":        {"vulnerable": true,  "category": "path-traversal"},
+  "view_log":        {"vulnerable": true,  "category": "path-traversal"},
+  "read_note":       {"vulnerable": true,  "category": "path-traversal"},
+  "avatar":          {"vulnerable": false, "category": "path-traversal"},
+  "report":          {"vulnerable": false, "category": "path-traversal"}
+}

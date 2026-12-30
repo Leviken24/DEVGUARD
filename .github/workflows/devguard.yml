@@ -1,0 +1,116 @@
+name: DevGuard
+
+# Three jobs, so that no job both holds a useful token and runs the pull request's code.
+on:
+  pull_request:
+    paths: ["**.py"]
+
+permissions: {}
+
+concurrency:
+  group: devguard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  propose: # Runs the AI model. Reads the code but never runs it.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: target
+          fetch-depth: 2
+          persist-credentials: false
+      # DevGuard itself comes from the base branch, so a pull request cannot change its own reviewer.
+      - uses: actions/checkout@v7
+        with:
+          path: tool
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -q ./tool
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/devguard-model/server.tar.gz
+            ~/.cache/devguard-model/model.gguf
+          key: devguard-model-${{ hashFiles('tool/scripts/start_model.sh') }}
+      - run: bash tool/scripts/start_model.sh
+      - run: git -C target diff -z --name-only --diff-filter=ACMR HEAD^1 HEAD -- '*.py' > changed.txt
+      - run: devguard propose --root target --files-from changed.txt --out out/proposals.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: proposals
+          path: out/proposals.json
+
+  verify: # Runs the pull request's code. Has no secrets and no write access.
+    needs: propose
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: target
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: tool
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v8
+        with:
+          name: proposals
+          path: out
+      - run: pip install -q ./tool
+      - run: if [ -f target/requirements.txt ]; then pip install -q -r target/requirements.txt; fi
+      - run: devguard verify --root target --in out/proposals.json --out out/results.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: results
+          path: out/results.json
+
+  comment: # Can write to the pull request. Treats the results as plain data.
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: tool
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v8
+        with:
+          name: results
+          path: out
+      - run: PYTHONPATH=tool python -m devguard.cli report --in out/results.json --out out/comment.md
+      - run: cat out/comment.md >> "$GITHUB_STEP_SUMMARY"
+      # Pull requests from forks get a read-only token, so they only get the summary above.
+      - if: github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          old=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- ai-devguard -->"))) | .id' | head -n 1)
+          if [ -n "$old" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$old" -F body=@out/comment.md > /dev/null
+          else
+            gh api "repos/$REPO/issues/$PR/comments" -F body=@out/comment.md > /dev/null
+          fi

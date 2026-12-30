@@ -1,0 +1,52 @@
+# Taint rules: they follow data from a Flask request to a dangerous call.
+# They run offline and cannot tell when custom code has made the data safe,
+# which is the gap the AI triage step is there to close.
+rules:
+  - id: sql-injection
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: Request data is built into an SQL query string.
+    pattern-sources: &sources
+      - pattern: flask.request.args
+      - pattern: flask.request.form
+      - pattern: flask.request.values
+      - pattern: flask.request.json
+      - pattern: flask.request.cookies
+      - pattern: flask.request.headers
+      - pattern: flask.request.get_json(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $DB.execute($Q, ...)
+              - pattern: $DB.executemany($Q, ...)
+              - pattern: $DB.executescript($Q, ...)
+          - focus-metavariable: $Q
+  - id: command-injection
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: Request data reaches a system shell.
+    pattern-sources: *sources
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: os.system($C)
+              - pattern: os.popen($C, ...)
+              - pattern: subprocess.$F($C, ..., shell=True, ...)
+          - focus-metavariable: $C
+  - id: path-traversal
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: Request data chooses which file is opened.
+    pattern-sources: *sources
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: open($P, ...)
+              - pattern: $P.read_text(...)
+              - pattern: $P.read_bytes(...)
+              - pattern: $P.open(...)
+              - pattern: flask.send_file($P, ...)
+          - focus-metavariable: $P

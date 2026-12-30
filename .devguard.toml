@@ -1,0 +1,5 @@
+# How DevGuard checks a fix in this repo. {function} is the function being fixed.
+# Remove exploit_command if you have no exploit tests: fixes are then labelled
+# "partly checked", never "proven".
+test_command = ["python", "-m", "pytest", "-q", "demo_app/tests"]
+exploit_command = ["python", "-m", "pytest", "-q", "demo_app/exploits/test_exploits.py::test_{function}"]

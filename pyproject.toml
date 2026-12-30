@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-devguard"
+version = "0.1.0"
+description = "Finds Python security bugs, asks an AI for a fix, and shows the fix only after it passes checks."
+requires-python = ">=3.11"
+dependencies = ["semgrep", "bandit"]
+
+[project.optional-dependencies]
+dev = ["pytest", "flask"]
+
+[project.scripts]
+devguard = "devguard.cli:main"
+
+[tool.setuptools]
+packages = ["devguard"]
+
+[tool.setuptools.package-data]
+devguard = ["rules/*.yml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "demo_app/tests"]
+pythonpath = ["."]

@@ -1,0 +1,152 @@
+"""Full pipeline on the demo app, with real scanners and real exploits.
+
+Only the AI is replaced: a small local server returns prepared answers. These
+tests prove the machinery and the safety checks. They say nothing about how good
+a real model is; the Evaluate workflow measures that.
+"""
+import json
+import re
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+
+from devguard.llm import LLM, LLMUnavailable
+from devguard.propose import propose
+from devguard.report import comment
+from devguard.scan import python_files, scan
+from devguard.verify import verify
+
+ROOT = Path(__file__).parent.parent
+TRUTH = json.loads((ROOT / "demo_app/ground_truth.json").read_text())
+
+GOOD = {
+    "find_user": ('''@bp.get("/user")
+def find_user():
+    name = request.args.get("name", "")
+    rows = db().execute("SELECT name, email FROM users WHERE name = ?", (name,)).fetchall()
+    return jsonify(rows)''', []),
+    "ping": ('''@bp.get("/ping")
+def ping():
+    host = request.args.get("host", "")
+    return subprocess.check_output(["echo", "PING", host.split()[0] if host.split() else ""], text=True)''', []),
+    "download": ('''@bp.get("/download")
+def download():
+    base = Path(folder("files")).resolve()
+    target = (base / request.args.get("name", "")).resolve()
+    if not target.is_relative_to(base):
+        abort(403)
+    return target.read_text()''', []),
+}
+BAD = {
+    # Escapes quotes, but this query has no quotes to escape.
+    "get_order": ('''@bp.get("/order")
+def get_order():
+    order_id = request.args.get("id", "0").replace("'", "''")
+    rows = db().execute("SELECT id, item FROM orders WHERE id = " + order_id).fetchall()
+    return jsonify(rows)''', []),
+    # Classic weak fix: "....//" becomes "../" again.
+    "read_note": ('''@bp.get("/note")
+def read_note():
+    name = request.args.get("name", "").replace("../", "")
+    return Path(folder("notes"), name).read_text()''', []),
+    # Blocks the attack by breaking the feature.
+    "login": ('''@bp.post("/login")
+def login():
+    abort(401)''', []),
+}
+
+
+@pytest.fixture
+def ai():
+    """Local stand-in for the AI service. Tests may change .verdicts and .statuses."""
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            status = server.statuses.pop(0) if server.statuses else 200
+            system, user = (m["content"] for m in body["messages"])
+            name = re.search(r"def (\w+)\(", user.split("<function>")[1]).group(1)
+            if "security scanner alerts" in system:
+                answer = {"verdict": server.verdicts.get(name, "real"), "reason": f"about {name}"}
+            else:
+                code, imports = {**GOOD, **BAD}[name]
+                answer = {"code": code, "imports": imports, "explanation": "test fix"}
+            data = json.dumps({"choices": [{"message": {"content": json.dumps(answer)}}]}).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    server.verdicts, server.statuses = {}, []
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    server.llm = LLM(f"http://127.0.0.1:{server.server_port}", "stub", "key", cache=None, pause=0)
+    yield server
+    server.shutdown()
+
+
+@pytest.fixture(scope="module")
+def findings():
+    return {f.function: f for f in scan(ROOT, ["demo_app/app.py"])}
+
+
+def test_scanners_flag_every_function_including_lookalikes(findings):
+    assert {n: f.category for n, f in findings.items()} == {n: t["category"] for n, t in TRUTH.items()}
+
+
+def test_answer_key_matches_real_exploits(findings):
+    items = [{**f.to_dict(), "verdict": "real", "reason": "", "note": "", "fix": None} for f in findings.values()]
+    results = verify(ROOT, items)
+    assert {r["function"]: r["checks"]["attack_worked_before"] for r in results} == \
+        {n: t["vulnerable"] for n, t in TRUTH.items()}
+
+
+def test_good_fixes_are_proven_and_bad_ones_rejected(ai, findings):
+    chosen = [findings[n] for n in [*GOOD, *BAD]]
+    before = (ROOT / "demo_app/app.py").read_text()
+    results = {r["function"]: r for r in verify(ROOT, propose(ROOT, chosen, ai.llm))}
+    assert {n: r["status"] for n, r in results.items()} == {
+        **dict.fromkeys(GOOD, "proven"), **dict.fromkeys(BAD, "rejected")}
+    assert results["read_note"]["checks"]["attack_blocked_after"] is False
+    assert results["login"]["checks"]["tests_pass"] is False
+    assert (ROOT / "demo_app/app.py").read_text() == before  # the real file is never touched
+    text = comment(list(results.values()))
+    assert "3 with a proven fix" in text and 'replace("../"' not in text
+
+
+def test_ai_cannot_wave_through_an_exploitable_bug(ai, findings):
+    ai.verdicts = {"banner": "false_positive", "avatar": "false_positive"}
+    results = verify(ROOT, propose(ROOT, [findings["banner"], findings["avatar"]], ai.llm))
+    assert [r["status"] for r in results] == ["dismissal_overruled", "dismissed"]
+
+
+def test_rate_limit_is_retried(ai):
+    ai.statuses = [429, 503]
+    assert ai.llm.ask("security scanner alerts", "<function>def x()")["verdict"] == "real"
+
+
+def test_findings_survive_without_ai(findings):
+    llm = LLM(url="http://127.0.0.1:9", cache=None, pause=0)  # nothing listens here
+    with pytest.raises(LLMUnavailable):
+        llm.ask("a", "b")
+    item = propose(ROOT, [findings["ping"]], llm)[0]
+    assert item["verdict"] == "unsure" and "AI step skipped" in item["note"]
+
+
+def test_suppression_comments_are_ignored(tmp_path):
+    (tmp_path / "a.py").write_text(
+        "import os\nfrom flask import request\n\n\ndef f():\n    os.popen('x ' + request.args['a'])  # nosec nosemgrep\n")
+    assert scan(tmp_path, ["a.py"])[0].tools == ["bandit", "semgrep"]
+
+
+def test_links_out_of_the_repo_are_ignored(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (tmp_path / "secret.py").write_text("KEY = 1\n")
+    (repo / "link.py").symlink_to(tmp_path / "secret.py")
+    (repo / "ok.py").write_text("")
+    assert python_files(repo, ["link.py", "../secret.py", "ok.py", "gone.py"]) == ["ok.py"]
