@@ -13,7 +13,7 @@ def find(root, files):
     attacks = {}
     for result in attack(root, load_config(root), targets, files):
         key = (result["path"], result["function"], result["category"])
-        attacks[key] = {k: result[k] for k in ("outcome", "why", "tried", "proof", "request", "normal", "start") if k in result}
+        attacks[key] = {k: result[k] for k in ("outcome", "why", "tried", "proof", "request", "normal", "start", "signed_in") if k in result}
         if result["outcome"] == "worked":
             finding = findings.setdefault(key, Finding(
                 key[0], result.get("line") or 1, key[1], key[2], CWE[key[2]], "An attack on the running app worked."))
