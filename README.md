@@ -77,7 +77,19 @@ The AI never decides whether its own fix works, and it cannot hide a bug: withou
 
 ## Results on the demo app
 
-RESULTS
+`demo_app` has 22 functions: 14 with a planted bug and 8 safe lookalikes. From an [Evaluate run on GitHub Actions](https://github.com/Leviken24/DEVGUARD/actions/runs/52765826962) with no GPU:
+
+| Stage | Bugs found | False alarms |
+|---|---|---|
+| Scanners only | 14 of 14 | 8 |
+| Automatic attacks alone | 14 of 14 | 0 |
+| What the bot reports in the end | 14 of 14 | 0 |
+
+- **The attacks also found 2 bugs nobody planted:** path traversal in `count_lines`, and cross-site scripting in `greet`, which was written as a safe example of something else.
+- **Fixes are the weak spot.** Of those 16 bugs, 9 got a proven fix, one of them on the second try. 5 fixes were rejected, because the attack still worked, and 2 bugs got no usable fix. Rejected fixes are never shown.
+- The AI's answers vary between runs, so expect these fix counts to move a little.
+
+This app was written for this project, so these numbers show how the pipeline behaves, not how it does on other code.
 
 ## Security design
 
