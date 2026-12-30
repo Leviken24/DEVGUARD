@@ -32,7 +32,7 @@ def test_evaluation_counts():
     out = evaluation(items, truth, "m")
     assert "| Scanners only | 2 of 2 | 1 | 67% | 100% |" in out
     assert "| Scanners + AI triage | 1 of 2 | 0 | 100% | 50% |" in out
-    assert "wrongly dismissed: 1" in out
+    assert "wrongly called safe: 1" in out
 
 
 def test_evaluation_says_when_ai_did_not_run():
