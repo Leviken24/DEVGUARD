@@ -93,7 +93,8 @@ def comment(items):
             lines.append(f"- {'✅' if value else '❌'} {CHECKS[key][0 if value else 1]}")
         proof = item.get("attack") or {}
         if proof.get("outcome") == "worked":
-            lines += ["", f"**Proof:** {clean(proof.get('proof', ''))}. The request, to repeat on a test copy:", "",
+            how = "The request, to repeat on a test copy" + (" while signed in" if proof.get("signed_in") else "")
+            lines += ["", f"**Proof:** {clean(proof.get('proof', ''))}. {how}:", "",
                       fenced(str(proof.get("request", ""))[:1500], "bash"), ""]
         elif proof.get("why") and item["status"] in ("unverified", "unconfirmed", "partly_checked", "no_fix"):
             lines.append(f"- No automatic attack was possible: {clean(proof['why'])}")

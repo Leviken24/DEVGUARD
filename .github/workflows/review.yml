@@ -50,7 +50,13 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ inputs.python-version }}
-      - run: pip install -q ./tool
+      - run: | # Kept apart from the app, which may need other versions of the same libraries.
+          python -m venv "$RUNNER_TEMP/devguard"
+          "$RUNNER_TEMP/devguard/bin/pip" install -q ./tool
+          mkdir "$RUNNER_TEMP/bin"
+          ln -s "$RUNNER_TEMP/devguard/bin/devguard" "$RUNNER_TEMP/bin/"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          echo "DEVGUARD_PYTHON=$(which python)" >> "$GITHUB_ENV"
       - run: |
           if [ -f target/requirements.txt ]; then pip install -q -r target/requirements.txt
           elif [ -f target/pyproject.toml ]; then pip install -q ./target; fi
@@ -137,7 +143,13 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ inputs.python-version }}
-      - run: pip install -q ./tool
+      - run: | # Kept apart from the app, which may need other versions of the same libraries.
+          python -m venv "$RUNNER_TEMP/devguard"
+          "$RUNNER_TEMP/devguard/bin/pip" install -q ./tool
+          mkdir "$RUNNER_TEMP/bin"
+          ln -s "$RUNNER_TEMP/devguard/bin/devguard" "$RUNNER_TEMP/bin/"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          echo "DEVGUARD_PYTHON=$(which python)" >> "$GITHUB_ENV"
       - run: |
           if [ -f target/requirements.txt ]; then pip install -q -r target/requirements.txt
           elif [ -f target/pyproject.toml ]; then pip install -q ./target; fi
@@ -215,7 +227,13 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ inputs.python-version }}
-      - run: pip install -q ./tool
+      - run: | # Kept apart from the app, which may need other versions of the same libraries.
+          python -m venv "$RUNNER_TEMP/devguard"
+          "$RUNNER_TEMP/devguard/bin/pip" install -q ./tool
+          mkdir "$RUNNER_TEMP/bin"
+          ln -s "$RUNNER_TEMP/devguard/bin/devguard" "$RUNNER_TEMP/bin/"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          echo "DEVGUARD_PYTHON=$(which python)" >> "$GITHUB_ENV"
       - run: |
           if [ -f target/requirements.txt ]; then pip install -q -r target/requirements.txt
           elif [ -f target/pyproject.toml ]; then pip install -q ./target; fi

@@ -15,7 +15,23 @@ Most scanners read code and guess. That gives long lists of "possible" problems,
 | Scanners (Semgrep with DevGuard's rules, and Bandit) | 70 of 85 | 76 of 113 |
 | **DevGuard's automatic attacks** | **80 of 85** | **0 of 113** |
 
-These are the odd-numbered cases. Only the even-numbered ones were used while writing DevGuard. All cases come from the same generator, so they resemble each other, and the app needs no login. Expect lower numbers on real projects. [`benchmarks/owasp.py`](benchmarks/owasp.py) reproduces the table, split by bug type, in under a minute.
+These are the odd-numbered cases. Only the even-numbered ones were used while writing DevGuard. All cases come from the same generator, so they resemble each other, and the app needs no login. [`benchmarks/owasp.py`](benchmarks/owasp.py) reproduces the table, split by bug type, in under a minute.
+
+### On real apps
+
+DevGuard also ran on three well-known apps written by other people, with no settings at all: the [official Flask tutorial](https://github.com/pallets/flask/tree/main/examples/tutorial), [Flasky](https://github.com/miguelgrinberg/flasky) and [Microblog](https://github.com/miguelgrinberg/microblog).
+
+| | Scanners | DevGuard's attacks |
+|---|---|---|
+| Warnings on the original apps | 6 | 0 |
+| Found of 14 realistic bugs hidden in copies of them | 11 | 12 |
+
+- Between them, the scanners and the attacks found all 14. The attacks missed one bug that needs the user's current password, and one that needs the user's own id.
+- The first try reached almost nothing, because these apps need a database, an account and a login. DevGuard now sets those up by itself. It was improved with these three apps, and the bugs were written for this test, so expect lower numbers on an app it has never seen.
+- 3 of the 6 scanner warnings are safe code. The other 3 are commands that only the developer can run.
+- Pages that need a special role, such as an administrator, were not reached.
+
+[`benchmarks/real_apps.py`](benchmarks/real_apps.py) lists the hidden bugs and repeats the test.
 
 ## Add it to your own Flask project
 
@@ -36,7 +52,7 @@ jobs:
       security-events: write   # to fill the Security tab
 ```
 
-That is all most projects need. DevGuard installs `requirements.txt`, looks for the Flask app (`app = Flask(...)` or `create_app()`), and works out each route's inputs by itself. If it cannot start the app, it says so and falls back to scanners and the AI.
+That is all most projects need. DevGuard installs `requirements.txt`, looks for the Flask app (`app = Flask(...)` or `create_app()`), creates its database tables, signs up and logs in with a made-up account, and works out each route's inputs by itself. If it cannot start the app, it says so and falls back to scanners and the AI.
 
 Optional settings go in `.devguard.toml`:
 
@@ -97,7 +113,7 @@ This app was written for this project, so these numbers show how the pipeline be
 
 - **Separate jobs.** The jobs that run the AI never run the repository's code. The jobs that run the code have no secrets and no write access. The job that comments treats everything as plain text.
 - **The bot comes from the base branch or this repository**, so a pull request cannot change its own reviewer.
-- **Attacks run on a copy**, inside the job, with a test client. Nothing listens on the network. Payloads only create an empty marker or name a planted file.
+- **Attacks run on a copy**, inside the job, with a test client. Nothing listens on the network, and a SQLite database outside the repository is copied first. Payloads only create an empty marker or name a planted file.
 - **A fix can only replace the body of one function** and add imports. Changes to its name, arguments or decorators are refused.
 - **`# nosec` and `# nosemgrep` are ignored**, so a pull request cannot hide its own bug.
 - **Nothing is merged or edited automatically.**
@@ -106,10 +122,10 @@ This app was written for this project, so these numbers show how the pipeline be
 
 - **Flask only.** Other Python code still gets the scanners and the AI, without attacks.
 - **"Proven" means proven against DevGuard's attacks.** That is strong evidence, not a guarantee. Likewise, code that resists every attack can still have a bug, so those findings stay listed under "Probably harmless".
-- **Attacks can only test what they can reach.** Code that needs a login or saved data may need the two `[attack]` settings above. DevGuard says when it could not reach the flagged line.
+- **Attacks can only test what they can reach.** Unusual logins, special roles and data that no form creates may need the two `[attack]` settings above. DevGuard says when it could not reach the flagged line.
 - **It does not look for** missing permission checks, bugs that need several requests, or stored cross-site scripting.
 - The code under test could fake a passing result on purpose. Review fixes as you would any other code.
-- Attack requests are real requests to your app. If the app calls outside services while handling them, those calls happen too, so do not give this workflow any keys.
+- Attack requests are real requests to a copy of your app. Python code in the app cannot reach other machines during attacks, but programs it starts can, so do not give this workflow any keys.
 - The AI is small. Expect missed fixes, and read the ones it gives you. A wrong fix can get through, for example one whose list of allowed names is too short.
 - The first run downloads about 2.7 GB. Later runs normally use GitHub's cache. If nothing is found, the AI is not started at all.
 
