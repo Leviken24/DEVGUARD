@@ -50,7 +50,7 @@ def login():
 @bp.get("/search")
 def search_products():
     term = request.args.get("q", "")
-    query = "SELECT name, price FROM products WHERE name LIKE '%{}%'".format(term)
+    query = "SELECT name, price FROM products WHERE name LIKE '%{}%' ORDER BY name".format(term)
     return jsonify(db().execute(query).fetchall())
 
 
