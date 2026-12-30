@@ -13,6 +13,7 @@ import contextlib
 import importlib
 import inspect
 import json
+import logging
 import os
 import pickle
 import re
@@ -20,6 +21,7 @@ import signal
 import sys
 import tempfile
 import threading
+import time
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote, urlencode
@@ -29,6 +31,9 @@ BENIGN = "1"
 MAX_ROUTES = 150
 MAX_REQUESTS = 1500
 SECONDS_PER_REQUEST = 5
+MAX_SECONDS = 600
+CATEGORIES = ("sql-injection", "command-injection", "code-injection", "unsafe-deserialization",
+              "path-traversal", "cross-site-scripting")
 
 
 class CannotAttack(RuntimeError):
@@ -227,7 +232,7 @@ def recording_request(base, seen, root):
     def recorder(kind, parent):
         class Recorder(parent):
             def _note(self, key):
-                if isinstance(key, str) and (kind != "header" or _from_app(root)):
+                if isinstance(key, str) and (kind not in ("header", "cookie") or _from_app(root)):
                     seen.add((kind, key))
 
             def get(self, key, *args, **kwargs):
@@ -405,7 +410,7 @@ def _time_limit(seconds):
 
 def describe(method, url, inputs):
     """The request as a curl command, so a person can repeat it."""
-    parts, query = ["curl -g"], {}
+    parts, query = ["curl -g --path-as-is"], {}
     if method != "GET":
         parts.append(f"-X {method}")
     q = lambda text: "'" + str(text).replace("'", "'\\''") + "'"
@@ -434,13 +439,19 @@ def describe(method, url, inputs):
 
 
 class Attacker:
-    def __init__(self, root, path, function, category, app, work):
+    def __init__(self, root, path, function, category, app, work, line=None, start=None, login=None):
         self.root, self.category, self.app = Path(root), category, app
         self.file, self.function = str(Path(root) / path), function
         self.marker, self.planted = Path(work) / "ran", Path(work) / "dgplanted1"
         self.planted.write_text("planted by DevGuard\n")
         self.watch, self.seen, self.sent = None, set(), 0
-        app.config.update(WTF_CSRF_ENABLED=False)
+        self.line, self.lines = line, set()
+        # Input values that get past the function's own checks, such as kind=csv.
+        self.start = {(kind, key): value for kind, key, value in start or []}
+        self.client = None
+        if login:
+            self.client = app.test_client()
+            login(self.client)
         app.request_class = recording_request(app.request_class, self.seen, root)
 
     def start_watching(self, watch):
@@ -466,17 +477,22 @@ class Attacker:
             kwargs["json"] = whole if whole not in (None, BENIGN) else {k: v for k, v in groups["json"].items() if k}
         elif "body" in groups:
             kwargs["data"] = groups["body"][""]
-        client = self.app.test_client()
+        client = self.client or self.app.test_client()
         for key, value in groups.get("cookie", {}).items():
             client.set_cookie(key, quote(value, safe="") if re.search(r"[^\x20-\x7e]", value) else value)
 
         ran = False
 
-        def profile(frame, event, _):
+        def trace_line(frame, event, _):
+            self.lines.add(frame.f_lineno)
+            return trace_line
+
+        def trace(frame, event, _):
             nonlocal ran
-            if event == "call" and frame.f_code.co_name == self.function \
-                    and os.path.realpath(frame.f_code.co_filename) == self.file:
+            if frame.f_code.co_name == self.function and os.path.realpath(frame.f_code.co_filename) == self.file:
                 ran = True
+                return trace_line
+            return None
 
         self.sent += 1
         self.watch.reset()
@@ -484,14 +500,17 @@ class Attacker:
         try:
             with _time_limit(SECONDS_PER_REQUEST):
                 self.watch.active = True
-                sys.setprofile(profile)
+                sys.settrace(trace)
                 response = client.open(url, **kwargs)
                 response.get_data()
         except (Exception, SystemExit, _TooSlow):
             pass  # The app crashed on our input. Whatever it did before that still counts.
         finally:
-            sys.setprofile(None)
+            sys.settrace(None)
             self.watch.active = False
+            if self.client:
+                for key in groups.get("cookie", {}):
+                    self.client.delete_cookie(key)
         return ran, response
 
     def proof(self, response):
@@ -568,10 +587,10 @@ class Attacker:
                             words.append(match[1])
         return words[:12]
 
-    def discover(self, rule, method):
+    def discover(self, rule, method, start):
         """Send harmless requests until the app stops asking for new inputs."""
-        known, reached, response = {}, False, None
-        for _ in range(6):
+        known, reached, response = dict(start), False, None
+        for turn in range(8):
             self.seen.clear()
             url = self.url(rule, {})
             if url is None:
@@ -579,9 +598,14 @@ class Attacker:
             ran, response = self.send(method, url, {k: v for k, v in known.items() if not k[0].endswith("-name")})
             reached |= ran
             new = {k: BENIGN for k in self.seen if k not in known}
+            kinds = {kind for kind, _ in [*known, *new]}
+            if not new and method != "GET" and not kinds & {"form", "json", "body", "file"}:
+                new = {("form", "dg"): BENIGN}  # form libraries only look at a form that is not empty
             if not new:
                 break
             known.update(new)
+        if any(kind == "form" and key != "dg" for kind, key in known):
+            known.pop(("form", "dg"), None)
         return known, reached, response
 
     def attempts(self, rule, method, known):
@@ -608,18 +632,36 @@ class Attacker:
     def run(self):
         targets = []
         for rule, method in self.routes():
-            known, reached, response = self.discover(rule, method)
+            known, reached, response = self.discover(rule, method, self.start)
             if reached:
                 targets.append((rule, method, known, response))
         if not targets:
             raise CannotAttack("no request reached this function")
-        normal, tried = [], 0
+        # From here on, only complete requests and attacks count as reaching the flagged line.
+        self.lines.clear()
+        normal = []
         for rule, method, known, _ in targets:
             plain = {k: v for k, v in known.items() if not k[0].endswith("-name")}
             answers = [self.send(method, self.url(rule, {}), plain)[1] for _ in range(2)]
             pages = [(a.status_code, a.get_data(as_text=True)) if a is not None else None for a in answers]
             # Only an answer that is the same every time can show that a fix kept it.
             normal.append([f"{method} {rule.rule}", list(pages[0]) if pages[0] and pages[0] == pages[1] else None])
+        found = self.try_payloads(targets)
+        if not found.get("proof") and self.line and not self.lines & self.statement_lines():
+            # A check on another input may have stopped every attack, so go on from inputs that pass it.
+            passing = self.known_words(targets)
+            if not passing:
+                raise CannotAttack(f"no request got as far as line {self.line}, "
+                                   "perhaps because it needs a login or saved data")
+            target, word = passing
+            more = self.try_payloads([target])
+            found = {**more, "tried": found["tried"] + more["tried"], "start": [word]}
+        if not found["tried"]:
+            raise CannotAttack("this function read no input that could be attacked, or stopped before it did")
+        return {"outcome": "worked" if found.get("proof") else "blocked", "normal": normal, **found}
+
+    def try_payloads(self, targets):
+        tried = 0
         for rule, method, known, _ in targets:
             for values, inputs in self.attempts(rule, method, known):
                 if self.sent >= MAX_REQUESTS:
@@ -636,49 +678,105 @@ class Attacker:
                     proof = "the page reveals which files exist outside its folder"
                 if proof and ran:
                     text = describe(method, url, inputs)
-                    return {"outcome": "worked", "tried": tried, "proof": proof, "normal": normal,
+                    return {"tried": tried, "proof": proof,
                             "request": text.replace(str(self.marker), "/tmp/devguard-was-here")
+                                           .replace(quote(str(self.marker), safe=""), "%2Ftmp%2Fdevguard-was-here")
                                            .replace(str(self.planted), "/etc/passwd")
                                            .replace(quote(str(self.planted), safe=""), "%2Fetc%2Fpasswd")}
-        if not tried:
-            raise CannotAttack("this function takes no input that can be attacked")
-        return {"outcome": "blocked", "tried": tried, "normal": normal}
+        return {"tried": tried}
+
+    def known_words(self, targets):
+        """Some inputs must be one of a few words. Try the words in this file to get past that check."""
+        tree = ast.parse(Path(self.file).read_text(encoding="utf-8"))
+        words = {n.value: None for n in ast.walk(tree) if isinstance(n, ast.Constant)
+                 and isinstance(n.value, str) and re.fullmatch(r"[\w.-]{1,30}", n.value)}
+        for rule, method, known, _ in targets:
+            plain = {k: v for k, v in known.items() if not k[0].endswith("-name")}
+            for slot in plain:
+                for word in list(words)[:60]:
+                    self.send(method, self.url(rule, {}), {**plain, slot: word})
+                    if self.lines & self.statement_lines():
+                        known = self.discover(rule, method, {**known, slot: word})[0]
+                        return (rule, method, known, None), [*slot, word]
+        return None
+
+    def statement_lines(self):
+        """All lines of the statement that the scanners pointed at."""
+        spans = [(n.lineno, n.end_lineno) for n in ast.walk(ast.parse(Path(self.file).read_text(encoding="utf-8")))
+                 if isinstance(n, ast.stmt) and n.lineno <= self.line <= n.end_lineno]
+        start, end = min(spans, key=lambda s: s[1] - s[0], default=(self.line, self.line))
+        return set(range(start, end + 1))
 
 
-def attack(root, targets, app_spec=None):
-    """Attack each (path, function, category). Must run in its own process."""
+def view_functions(app, root, files):
+    """(path, function, line) of every function in these files that answers a request itself."""
+    found = {}
+    for rule in app.url_map.iter_rules():
+        view = inspect.unwrap(app.view_functions.get(rule.endpoint, lambda: None))
+        view_class = getattr(view, "view_class", None)
+        for code in [getattr(v, "__code__", None) for v in (
+                [getattr(view_class, m.lower(), None) for m in rule.methods or ()] if view_class else [view])]:
+            path = os.path.realpath(code.co_filename) if code else ""
+            if path.startswith(str(root) + os.sep):
+                path = Path(path).relative_to(root).as_posix()
+                if path in files:
+                    found[path, code.co_name] = code.co_firstlineno
+    return [(path, name, line) for (path, name), line in found.items()]
+
+
+def attack(root, targets=(), files=(), app_spec=None, login_spec=None):
+    """Attack each [path, function, category, line, start], and every other view function in `files`.
+
+    Changes the process and the app's data, so run it in its own process, on a copy."""
     root = Path(root).resolve()
     os.chdir(root)
+    targets = [(*t, None, None)[:5] for t in targets]
     results = []
     with tempfile.TemporaryDirectory(prefix="dg") as work:
         watch = Watch(Path(work) / "dgplanted1")
         try:
             watch_databases(watch)
             app = find_app(root, app_spec)
+            login = _load(root, login_spec) if login_spec else None
         except (Exception, SystemExit) as exc:
             reason = str(exc) or type(exc).__name__
-            return [{"outcome": "unreachable", "why": reason[:400]} for _ in targets]
-        base = app.request_class
-        for path, function, category in targets:
+            return [_result(t, {"outcome": "unreachable", "why": reason[:400]}) for t in targets]
+        # Many projects have login walls. Without a login function, ask Flask-Login to stand aside.
+        app.config.update(WTF_CSRF_ENABLED=False, **({} if login else {"LOGIN_DISABLED": True}))
+        given = {t[:3] for t in targets}
+        views = view_functions(app, root, files)
+        starts = {(path, function): line for path, function, line in views}
+        targets += [(path, function, category, None, None) for path, function, _ in views
+                    for category in CATEGORIES if (path, function, category) not in given]
+        base, stop = app.request_class, time.monotonic() + MAX_SECONDS
+        for path, function, category, line, start in targets:
             app.request_class = base
             try:
-                attacker = Attacker(root, path, function, category, app, work)
+                if time.monotonic() > stop:
+                    raise CannotAttack("the time for attacks ran out")
+                attacker = Attacker(root, path, function, category, app, work, line, start, login)
                 attacker.start_watching(watch)
-                results.append(attacker.run())
+                result = attacker.run()
             except (Exception, SystemExit) as exc:
-                results.append({"outcome": "unreachable", "why": (str(exc) or type(exc).__name__)[:400]})
+                result = {"outcome": "unreachable", "why": (str(exc) or type(exc).__name__)[:400]}
+            results.append(_result((path, function, category), {**result, "line": line or starts.get((path, function))}))
     return results
+
+
+def _result(target, result):
+    return {"path": target[0], "function": target[1], "category": target[2], **result}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="devguard.attack")
     parser.add_argument("--root", default=".")
-    parser.add_argument("--app")
-    parser.add_argument("--targets", required=True, help="JSON list of [path, function, category]")
+    parser.add_argument("--job", required=True, help="JSON file with targets, files, app and login")
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
-    out = Path(args.out).resolve()
-    out.write_text(json.dumps(attack(args.root, json.loads(args.targets), args.app)), encoding="utf-8")
+    logging.disable()  # attacks make the app log one error after another
+    out, job = Path(args.out).resolve(), json.loads(Path(args.job).read_text(encoding="utf-8"))
+    results = attack(args.root, job.get("targets", ()), job.get("files", ()), job.get("app"), job.get("login"))
+    out.write_text(json.dumps(results), encoding="utf-8")
     os._exit(0)  # The app may have left threads running.
 
 

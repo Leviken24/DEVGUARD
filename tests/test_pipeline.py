@@ -4,6 +4,7 @@ Only the AI is replaced: a small local server returns prepared answers. These
 tests prove the machinery and the safety checks. They say nothing about how good
 a real model is; the Evaluate workflow measures that.
 """
+import functools
 import json
 import re
 import threading
@@ -12,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from devguard.find import find
 from devguard.llm import LLM, LLMUnavailable
 from devguard.propose import propose, retry
 from devguard.report import comment
@@ -83,7 +85,7 @@ def ai():
                 answer = {"verdict": server.verdicts.get(name, "real"), "reason": f"about {name}"}
             else:
                 server.asked.append(user)
-                second = "earlier_fix" in user or "attack on this function succeeded" in user
+                second = "earlier_fix" in user or name == "banner"
                 code, imports = {**GOOD, **BAD, **(SECOND if second else {})}[name]
                 answer = {"code": code, "imports": imports, "explanation": "test fix"}
             data = json.dumps({"choices": [{"message": {"content": json.dumps(answer)}}]}).encode()
@@ -105,15 +107,34 @@ def ai():
 
 @pytest.fixture(scope="module")
 def findings():
-    return {f.function: f for f in scan(ROOT, ["demo_app/app.py", "demo_app/more.py"])}
+    """Everything planted on purpose, by function."""
+    return {i["function"]: i for i in found_items() if i["category"] == TRUTH[i["function"]]["category"]}
+
+
+@functools.cache
+def found_items():
+    return find(ROOT, ["demo_app/app.py", "demo_app/more.py"])
 
 
 def test_scanners_flag_every_function_including_lookalikes(findings):
-    assert {n: f.category for n, f in findings.items()} == {n: t["category"] for n, t in TRUTH.items()}
+    assert {n for n, f in findings.items() if "semgrep" in f["tools"]} == set(TRUTH)
+
+
+def test_automatic_attacks_agree_with_the_answer_key(findings):
+    outcomes = {n: f["attack"]["outcome"] for n, f in findings.items()}
+    # The signed cookie cannot be forged, so nothing ever gets as far as loading it.
+    assert outcomes.pop("load_session") == "unreachable"
+    assert outcomes == {n: "worked" if TRUTH[n]["vulnerable"] else "blocked" for n in outcomes}
+    assert "/tmp/devguard-was-here" in findings["import_settings"]["attack"]["request"]
+
+
+def test_attacks_find_bugs_the_scanners_missed():
+    extra = {(i["function"], i["category"]) for i in found_items() if i["tools"] == ["attack"]}
+    assert extra == {("greet", "cross-site-scripting"), ("count_lines", "path-traversal")}
 
 
 def test_answer_key_matches_real_exploits(findings):
-    items = [{**f.to_dict(), "verdict": "real", "reason": "", "note": "", "fix": None} for f in findings.values()]
+    items = [{**f, "attack": None, "verdict": "real", "reason": "", "note": "", "fix": None} for f in findings.values()]
     results = verify(ROOT, items)
     assert {r["function"]: r["checks"]["attack_worked_before"] for r in results} == \
         {n: t["vulnerable"] for n, t in TRUTH.items()}
@@ -132,23 +153,28 @@ def test_good_fixes_are_proven_and_bad_ones_rejected(ai, findings):
     assert "3 with a proven fix" in text and 'replace("../"' not in text
 
 
+def by_hand(finding):
+    """The same finding where no automatic attack was possible, so only the written one decides."""
+    return {**finding, "attack": None}
+
+
 def test_ai_cannot_wave_through_an_exploitable_bug(ai, findings):
     ai.verdicts = {"banner": "false_positive", "avatar": "false_positive"}
-    results = verify(ROOT, propose(ROOT, [findings["banner"], findings["avatar"]], ai.llm))
+    results = verify(ROOT, propose(ROOT, [by_hand(findings["banner"]), by_hand(findings["avatar"])], ai.llm))
     assert [r["status"] for r in results] == ["dismissal_overruled", "dismissed"]
 
 
 def test_ai_alone_cannot_hide_a_finding(ai, tmp_path):
     (tmp_path / "a.py").write_text("from flask import request\n\n\ndef f():\n    return open(request.args['a'])\n")
     ai.verdicts = {"f": "false_positive"}
-    results = verify(tmp_path, propose(tmp_path, scan(tmp_path, ["a.py"]), ai.llm))
+    results = verify(tmp_path, propose(tmp_path, find(tmp_path, ["a.py"]), ai.llm))
     assert [r["status"] for r in results] == ["unconfirmed"]
     assert "1 to review" in comment(results) and "Check it yourself" in comment(results)
 
 
 def test_failed_fixes_get_one_more_try(ai, findings):
     ai.verdicts = {"banner": "false_positive"}
-    chosen = [findings[n] for n in ("ping", "get_order", "login", "banner")]
+    chosen = [findings["ping"], findings["get_order"], findings["login"], by_hand(findings["banner"])]
     first = verify(ROOT, propose(ROOT, chosen, ai.llm))
     assert [r["status"] for r in first] == ["proven", "rejected", "rejected", "dismissal_overruled"]
     ai.asked.clear()
@@ -163,7 +189,7 @@ def test_failed_fixes_get_one_more_try(ai, findings):
 
 
 def test_retry_ignores_paths_outside_the_repo(ai, findings):
-    item = {**findings["login"].to_dict(), "path": "../secret.py", "status": "rejected", "checks": {}, "fix": None}
+    item = {**findings["login"], "path": "../secret.py", "status": "rejected", "checks": {}, "fix": None}
     assert retry(ROOT, [item], ai.llm) == [item] and not ai.asked
 
 
@@ -191,7 +217,7 @@ def test_findings_survive_without_ai(findings):
     llm = LLM(url="http://127.0.0.1:9", cache=None, pause=0)  # nothing listens here
     with pytest.raises(LLMUnavailable):
         llm.ask("a", "b")
-    item = propose(ROOT, [findings["ping"]], llm)[0]
+    item = propose(ROOT, [by_hand(findings["ping"])], llm)[0]
     assert item["verdict"] == "unsure" and "AI step skipped" in item["note"]
 
 

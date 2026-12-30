@@ -39,11 +39,24 @@ def _prompt(finding, source, extra=""):
             f"\n<function>\n{function_source(source, finding.function)}\n</function>\n{extra}")
 
 
-def propose(root, findings, llm):
+PROVEN = "\nA real attack on this function succeeded, so the bug is certainly real."
+
+
+def as_finding(item):
+    return Finding(**{key: item[key] for key in Finding.__dataclass_fields__})
+
+
+def propose(root, found, llm):
+    """Ask the AI only what the attacks left open: a verdict where none got through, and the fixes."""
     results = []
-    for finding in findings:
-        item = {**finding.to_dict(), "verdict": "unsure", "reason": "", "fix": None, "note": ""}
+    for item in found:
+        item = {"attack": None, **item, "verdict": "unsure", "reason": "", "fix": None, "note": ""}
         results.append(item)
+        outcome = (item["attack"] or {}).get("outcome")
+        # The findings come from a job that ran untrusted code, so check the path again.
+        if outcome == "blocked" or python_files(root, [item["path"]]) != [item["path"]]:
+            continue
+        finding = as_finding(item)
         source = (Path(root) / finding.path).read_text(encoding="utf-8")
         if not finding.function:
             item["note"] = "This code is not inside a function, so it needs a manual review."
@@ -52,6 +65,10 @@ def propose(root, findings, llm):
             prompt = _prompt(finding, source)
             if len(prompt) > 20000:
                 item["note"] = "The function is too long for the AI model."
+                continue
+            if outcome == "worked":
+                item["verdict"] = "real"
+                _add_fix(item, finding, source, prompt, llm, PROVEN)
                 continue
             answer = llm.ask(TRIAGE, prompt)
             if answer.get("verdict") in ("real", "false_positive", "unsure"):
@@ -93,6 +110,7 @@ def _add_fix(item, finding, source, prompt, llm, problem=""):
 FEEDBACK = {
     "attack_blocked_after": "The attack still works with your fix, so the root cause is still there.",
     "tests_pass": "The program's normal tests fail with your fix, so it changes normal behaviour.",
+    "same_answer": "A harmless request gets a different answer with your fix, so it changes normal behaviour.",
     "scanner_clean": "The security scanners still report the same problem.",
 }
 
@@ -115,7 +133,7 @@ def retry(root, items, llm):
         # The results come from a job that ran untrusted code, so check the path again.
         if not needs_retry(item) or python_files(root, [item["path"]]) != [item["path"]]:
             continue
-        finding = Finding(**{k: item[k] for k in Finding.__dataclass_fields__})
+        finding = as_finding(item)
         source = (Path(root) / finding.path).read_text(encoding="utf-8")
         if item["fix"]:
             failed = [text for check, text in FEEDBACK.items() if item["checks"].get(check) is False]
@@ -123,7 +141,7 @@ def retry(root, items, llm):
                        + "\n</earlier_fix>\n" + "\n".join(failed) + "\nWrite a different fix.")
         else:
             item["note"] = "The AI first called this safe, but the attack works."
-            problem = "\nA real attack on this function succeeded, so the bug is certainly real."
+            problem = PROVEN
         new = {**item, "fix": None, "tries": 2}
         try:
             _add_fix(new, finding, source, _prompt(finding, source), llm, problem)

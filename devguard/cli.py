@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from . import report
+from .find import find
 from .llm import DEFAULT_MODEL, LLM
 from .propose import propose, retry
 from .scan import ScanError, python_files, scan
@@ -23,11 +24,11 @@ def _write(path, text):
     Path(path).write_text(text + "\n", encoding="utf-8")
 
 
-def _find(args):
+def _files(args):
     wanted = args.files or None
     if args.files_from:
         wanted = [f for f in Path(args.files_from).read_text(encoding="utf-8").split("\0") if f]
-    return scan(args.root, python_files(args.root, wanted))
+    return python_files(args.root, wanted)
 
 
 def main(argv=None):
@@ -48,10 +49,12 @@ def main(argv=None):
         return sub
 
     command("scan", "list scanner findings", takes_files=True)
-    command("propose", "scan, then ask the AI for verdicts and fixes", takes_files=True)
+    command("find", "scan, then attack the running app (runs the repo's own code)", takes_files=True)
+    command("propose", "ask the AI for verdicts and fixes", takes_input=True)
     command("verify", "test every proposed fix (runs the repo's own code)", takes_input=True)
     command("retry", "ask the AI again about fixes that failed", takes_input=True)
     command("report", "write the pull request comment", takes_input=True)
+    command("sarif", "write the results for GitHub's Security tab", takes_input=True)
     command("evaluate", "score results against an answer key", takes_input=True).add_argument(
         "--truth", required=True)
     command("run", "do everything locally (runs the repo's own code)", takes_files=True)
@@ -59,10 +62,12 @@ def main(argv=None):
 
     try:
         if args.command == "scan":
-            _write(args.out, json.dumps([f.to_dict() for f in _find(args)], indent=2))
+            _write(args.out, json.dumps([f.to_dict() for f in scan(args.root, _files(args))], indent=2))
+        elif args.command == "find":
+            _write(args.out, json.dumps({"items": find(args.root, _files(args))}, indent=2))
         elif args.command == "propose":
             llm = LLM()
-            items = propose(args.root, _find(args), llm)
+            items = propose(args.root, _read(args.input)["items"], llm)
             _write(args.out, json.dumps({"model": llm.model, "items": items}, indent=2))
         elif args.command == "verify":
             data = _read(args.input)
@@ -74,13 +79,15 @@ def main(argv=None):
             _write(args.out, json.dumps(data, indent=2))
         elif args.command == "report":
             _write(args.out, report.comment(_read(args.input)["items"]))
+        elif args.command == "sarif":
+            _write(args.out, json.dumps(report.sarif(_read(args.input)["items"]), indent=2))
         elif args.command == "evaluate":
             data = _read(args.input)
             _write(args.out, report.evaluation(data["items"], _read(args.truth),
                                                data.get("model", DEFAULT_MODEL)))
         else:
             llm = LLM()
-            items = verify(args.root, propose(args.root, _find(args), llm))
+            items = verify(args.root, propose(args.root, find(args.root, _files(args)), llm))
             _write(args.out, report.comment(verify(args.root, retry(args.root, items, llm))))
     except ScanError as exc:
         print(f"error: {exc}", file=sys.stderr)

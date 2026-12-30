@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -93,7 +94,12 @@ def scan(root, files):
     if not files:
         return []
     root = Path(root).resolve()
-    raw = []
+    with ThreadPoolExecutor(2) as pool:
+        semgrep, bandit = pool.submit(_semgrep, root, files), pool.submit(_bandit, root, files)
+        return merge(root, semgrep.result() + bandit.result())
+
+
+def _semgrep(root, files):
     # Suppression comments are ignored: a pull request must not be able to hide its own bug.
     with tempfile.TemporaryDirectory() as copy:
         for name in files:
@@ -106,16 +112,15 @@ def scan(root, files):
                         *files], copy)
     if semgrep.get("errors") and not semgrep.get("paths", {}).get("scanned"):
         raise ScanError(f"semgrep scanned nothing: {str(semgrep['errors'])[:800]}")
-    for hit in semgrep["results"]:
-        raw.append((hit["path"], hit["start"]["line"], hit["check_id"].split(".")[-1],
-                    hit["extra"]["message"], "semgrep"))
+    return [(hit["path"], hit["start"]["line"], hit["check_id"].split(".")[-1], hit["extra"]["message"], "semgrep")
+            for hit in semgrep["results"]]
+
+
+def _bandit(root, files):
     bandit = _run([sys.executable, "-m", "bandit", "-q", "--ignore-nosec", "-f", "json",
                    *["./" + f for f in files]], root)
-    for hit in bandit["results"]:
-        if hit["test_id"] in BANDIT:
-            raw.append((hit["filename"], hit["line_number"], BANDIT[hit["test_id"]],
-                        hit["issue_text"], "bandit"))
-    return merge(root, raw)
+    return [(hit["filename"], hit["line_number"], BANDIT[hit["test_id"]], hit["issue_text"], "bandit")
+            for hit in bandit["results"] if hit["test_id"] in BANDIT]
 
 
 def merge(root, raw):
