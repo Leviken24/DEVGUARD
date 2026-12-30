@@ -63,3 +63,8 @@ def test_a_fix_may_not_ignore_the_input():
     with pytest.raises(PatchError, match="a is read from the request but no longer used"):
         replace_function(source, "f", "def f():\n    a = request.args['a']\n    return 9")
     assert "int(a)" in replace_function(source, "f", "def f():\n    a = request.args['a']\n    return int(a)")
+
+
+def test_a_new_import_alone_is_not_a_fix():
+    with pytest.raises(PatchError, match="did not change anything"):
+        replace_function("def f(a):\n    return a\n", "f", "def f(a):\n    return a", ["import html"])

@@ -69,6 +69,8 @@ def replace_function(source, name, new_code, imports=()):
     if _signature(body[0]) != _signature(old):
         raise PatchError("the fix changed the function's name, arguments or decorators")
 
+    if ast.dump(body[0]) == ast.dump(old):  # new imports or quotes alone fix nothing
+        raise PatchError("the fix did not change anything")
     mistake = _common_mistake(body[0])
     ignored = _inputs(old, used=True) & _inputs(body[0], used=False)
     if ignored:
