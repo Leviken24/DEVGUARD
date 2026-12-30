@@ -48,7 +48,7 @@ Results vary between runs, even with the same model and code:
 | GitHub, [demo pull request](https://github.com/Leviken24/DEVGUARD/pull/1) | 2 | 9 | 6 | 3 |
 | Separate 4-core machine | 0 | 11 | 7 | 4 |
 
-All three runs ended with 10 of 10 bugs reported and 1 false alarm. Every fix that failed the checks was rejected, not shown as working.
+All three runs ended with 10 of 10 bugs reported and 1 false alarm. Every fix that left the attack working or broke the existing tests was rejected, not shown as proven. A scanner warning alone does not reject a fix, so a proven fix can still be flagged (for example `download`).
 
 These functions were written for this project, along with the rules that find them. The numbers show how the pipeline behaves; they do not predict accuracy on other code.
 
