@@ -78,7 +78,7 @@ The AI never decides whether its own fix works, and it cannot hide a bug: withou
 
 ## Results on the demo app
 
-`demo_app` has 22 functions: 14 with a planted bug and 8 safe lookalikes. From an [Evaluate run on GitHub Actions](https://github.com/Leviken24/DEVGUARD/actions/runs/52765826962) with no GPU:
+`demo_app` has 22 functions: 14 with a planted bug and 8 safe lookalikes. From an [Evaluate run on GitHub Actions](https://github.com/Leviken24/DEVGUARD/actions/runs/52787199343) with no GPU:
 
 | Stage | Bugs found | False alarms |
 |---|---|---|
@@ -87,7 +87,8 @@ The AI never decides whether its own fix works, and it cannot hide a bug: withou
 | What the bot reports in the end | 14 of 14 | 0 |
 
 - **The attacks also found 2 bugs nobody planted:** path traversal in `count_lines`, and cross-site scripting in `greet`, which was written as a safe example of something else.
-- **Fixes are the weak spot.** Of those 16 bugs, 9 got a proven fix, one of them on the second try. 5 fixes were rejected, because the attack still worked, and 2 bugs got no usable fix. Rejected fixes are never shown.
+- **Fixes are the weak spot.** Of those 16 bugs, 10 got a proven fix. The other 6 fixes were rejected, because the attack still worked or normal behaviour changed. Rejected fixes are never shown.
+- **On 24 other small bugs**, written for this and kept aside until the end, the AI got 15 usable fixes that kept the feature working. Two more fixes were shown but changed the feature: one allowed too few column names, and one ignored the input. The second kind is now refused.
 - The AI's answers vary between runs, so expect these fix counts to move a little.
 
 This app was written for this project, so these numbers show how the pipeline behaves, not how it does on other code.
