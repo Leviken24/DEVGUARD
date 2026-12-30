@@ -135,12 +135,32 @@ rules:
       - pattern: int(...)
       - pattern: float(...)
       - pattern: len(...)
+      # Not the visitor's own text: JSON, file contents and the results of other calls.
+      - pattern: "{...}"
+      - pattern: flask.send_file(...)
+      - pattern: flask.redirect(...)
+      - pattern: open(...)
+      - pattern: $FILE.read_text(...)
+      - pattern: $DB.execute(...)
+      - pattern: os.popen(...)
+      - pattern: subprocess.$RUN(...)
     pattern-sinks:
       - patterns:
           - pattern: flask.render_template_string($H, ...)
           - focus-metavariable: $H
       - patterns:
           - pattern: markupsafe.Markup($H)
+          - focus-metavariable: $H
+      # Flask sends returned text as HTML.
+      - patterns:
+          - pattern-inside: |
+              @$APP.$ROUTE($PATH, ...)
+              def $VIEW(...):
+                  ...
+          - metavariable-regex:
+              metavariable: $ROUTE
+              regex: ^(route|get|post|put|patch|delete)$
+          - pattern: return $H
           - focus-metavariable: $H
       # HTML put together by hand: f"<p>{x}</p>", "<p>" + x, "<p>%s</p>" % x
       - patterns:
