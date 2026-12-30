@@ -55,7 +55,7 @@ jobs:
       - run: |
           devguard evaluate --in out/results.json --truth demo_app/ground_truth.json --out out/evaluation.md
           devguard report --in out/results.json --out out/report.md
-          cat out/evaluation.md out/report.md >> "$GITHUB_STEP_SUMMARY"
+          cat out/evaluation.md out/report.md | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: results
