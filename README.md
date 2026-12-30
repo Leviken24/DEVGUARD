@@ -13,12 +13,13 @@ pull request
   -> 3. Ordinary code tests the fix:
          did the attack work before?   is it blocked now?
          do the normal tests pass?     are the scanners happy?
-  -> 4. One comment on the pull request. A person decides what to merge.
+  -> 4. If the fix failed, the AI is told which check failed and tries once more
+  -> 5. One comment on the pull request. A person decides what to merge.
 ```
 
 The AI never decides whether its own fix works. If it calls something a false alarm but the attack succeeds, the bot overrules it.
 
-It covers SQL injection (CWE-89), command injection (CWE-78) and path traversal (CWE-22) in Flask-style code.
+It covers SQL injection (CWE-89), command injection (CWE-78), path traversal (CWE-22), cross-site scripting (CWE-79), code injection (CWE-94) and unsafe deserialization (CWE-502) in Flask-style code.
 
 ## Try it on GitHub
 
@@ -54,7 +55,7 @@ These functions were written for this project, along with the rules that find th
 
 ## Security design
 
-- **Three separate jobs.** The job that runs the AI never runs the pull request's code. The job that runs the code has no secrets. The job that comments treats everything as plain text.
+- **Separate jobs.** The jobs that run the AI never run the pull request's code. The jobs that run the code have no secrets. The job that comments treats everything as plain text.
 - **The bot runs from the base branch**, so a pull request cannot change its own reviewer.
 - **A fix can only replace the body of one function** and add imports. Changes to its name, arguments or decorators are refused.
 - **`# nosec` and `# nosemgrep` are ignored**, so a pull request cannot hide its own bug.
@@ -65,7 +66,7 @@ These functions were written for this project, along with the rules that find th
 - A fix is called "proven" only against the attacks in the test suite. That is strong evidence, not a guarantee.
 - Without an attack test for a function, a fix is labelled "partly checked".
 - The verify job runs the pull request's code, so a malicious author could fake a passing result. Review fixes as you would any other code.
-- The AI is small, so expect missed fixes, wrong reasons and real bugs called safe. Only an attack test can overrule it, so read the "Probably harmless" list too. If it fails to start or answer, the run stops or falls back to scanner findings.
+- The AI is small, so expect missed fixes, wrong reasons and real bugs called safe. Only an attack test can overrule it. A finding it calls safe is still listed for review unless an attack test agrees. If it fails to start or answer, the run stops or falls back to scanner findings.
 - The first run downloads about 2.7 GB. Later runs normally use GitHub's cache.
 - Your code stays on the machine running the job, unless you choose a hosted AI service.
 

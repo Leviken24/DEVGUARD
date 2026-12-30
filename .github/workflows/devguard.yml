@@ -111,7 +111,11 @@ jobs:
         with:
           name: first-results
           path: out
-      - run: devguard retry --root target --in out/results.json --out out/proposals.json
+      - run: | # If the second try cannot run, the first results still get posted.
+          devguard retry --root target --in out/results.json --out out/proposals.json || {
+            echo "::warning::The second try did not run, so the first results are used."
+            cp out/results.json out/proposals.json
+          }
       - uses: actions/upload-artifact@v7
         with:
           name: second-proposals
