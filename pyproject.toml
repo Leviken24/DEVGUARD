@@ -10,16 +10,16 @@ requires-python = ">=3.11"
 dependencies = ["semgrep", "bandit"]
 
 [project.optional-dependencies]
-dev = ["pytest", "flask"]
+dev = ["pytest", "flask", "pyyaml"]
 
 [project.scripts]
 devguard = "devguard.cli:main"
 
 [tool.setuptools]
-packages = ["devguard"]
+packages = ["devguard", "devguard.rules"]
 
 [tool.setuptools.package-data]
-devguard = ["rules/*.yml"]
+"devguard.rules" = ["*.yml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "demo_app/tests"]

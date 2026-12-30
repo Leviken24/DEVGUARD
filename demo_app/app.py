@@ -12,6 +12,8 @@ from pathlib import Path
 from flask import Blueprint, Flask, abort, current_app, jsonify, request
 from werkzeug.utils import secure_filename
 
+from demo_app.more import more
+
 bp = Blueprint("shop", __name__)
 
 SORTABLE = {"name", "price"}
@@ -156,5 +158,7 @@ def report():
 def create_app(data_dir):
     app = Flask(__name__)
     app.config["DATA_DIR"] = str(data_dir)
+    app.config["SIGNING_KEY"] = os.urandom(32)
     app.register_blueprint(bp)
+    app.register_blueprint(more)
     return app

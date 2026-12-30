@@ -3,3 +3,7 @@
 # "partly checked", never "proven".
 test_command = ["python", "-m", "pytest", "-q", "demo_app/tests"]
 exploit_command = ["python", "-m", "pytest", "-q", "demo_app/exploits/test_exploits.py::test_{function}"]
+
+# How the automatic attacks start this app. Not needed when "import app" is enough.
+[attack]
+app = "demo_app.devguard_app:app"

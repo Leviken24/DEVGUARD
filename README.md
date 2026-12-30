@@ -1,92 +1,130 @@
 # AI-DevGuard
 
-A GitHub bot that finds security bugs in Python pull requests, asks an AI for a fix, and shows the fix **only after it passes automatic checks**.
+**A GitHub bot that breaks into your Flask app before someone else does, and then fixes the hole.**
+
+It attacks a copy of your app on every pull request, shows the exact request that got in, asks an AI for a fix, and shows the fix **only after the same attacks fail against it**.
 
 It costs nothing to run: open-source scanners, GitHub Actions on a public repository, and a small open AI model (Qwen3.5-4B) that runs inside the Actions job itself. No API key, account, card or GPU is needed.
+
+## Why it is different
+
+Most scanners read code and guess. That gives long lists of "possible" problems, and most are false alarms. DevGuard tries each bug for real:
+
+| [OWASP Benchmark for Python](https://github.com/OWASP-Benchmark/BenchmarkPython), 198 cases kept aside while building | Real bugs found | Safe code wrongly flagged |
+|---|---|---|
+| Scanners (Semgrep with DevGuard's rules, and Bandit) | 70 of 85 | 76 of 113 |
+| **DevGuard's automatic attacks** | **80 of 85** | **0 of 113** |
+
+These are the odd-numbered cases. Only the even-numbered ones were used while writing DevGuard. All cases come from the same generator, so they resemble each other, and the app needs no login. Expect lower numbers on real projects. [`benchmarks/owasp.py`](benchmarks/owasp.py) reproduces the table, split by bug type, in under a minute.
+
+## Add it to your own Flask project
+
+Create `.github/workflows/devguard.yml` in a public repository:
+
+```yaml
+name: DevGuard
+on:
+  pull_request:
+    paths: ["**.py"]
+permissions: {}
+jobs:
+  review:
+    uses: Leviken24/DEVGUARD/.github/workflows/review.yml@main
+    permissions:
+      contents: read
+      pull-requests: write     # to comment
+      security-events: write   # to fill the Security tab
+```
+
+That is all most projects need. DevGuard installs `requirements.txt`, looks for the Flask app (`app = Flask(...)` or `create_app()`), and works out each route's inputs by itself. If it cannot start the app, it says so and falls back to scanners and the AI.
+
+Optional settings go in `.devguard.toml`:
+
+```toml
+test_command = ["python", "-m", "pytest", "-q"]   # every fix must also pass these
+
+[attack]
+app = "shop.devguard:app"        # an app, or a function that returns one, if it needs test data
+login = "shop.devguard:login"    # login(client) signs the test client in
+```
+
+`@main` always uses the newest version. To stay on one version, use a commit instead, and pass the same one as `with: version:`.
 
 ## How it works
 
 ```
 pull request
-  -> 1. Semgrep + Bandit find suspicious code
-  -> 2. AI decides: real bug or false alarm?  Then it writes a fix
-  -> 3. Ordinary code tests the fix:
-         did the attack work before?   is it blocked now?
-         do the normal tests pass?     are the scanners happy?
-  -> 4. One comment on the pull request. A person decides what to merge.
+  -> 1. Find.   Semgrep + Bandit read the code.
+                Then a copy of the app is attacked: every changed route, six kinds of bug.
+  -> 2. Fix.    The AI writes a fix for each bug. It judges only what no attack could reach.
+  -> 3. Prove.  The same attacks run against the fixed copy.
+                Harmless requests must get the same answer as before, and the tests must pass.
+  -> 4. Retry.  If a fix failed, the AI is told which check failed and tries once more.
+  -> 5. Report. One comment and the Security tab. A person decides what to merge.
 ```
 
-The AI never decides whether its own fix works. If it calls something a false alarm but the attack succeeds, the bot overrules it.
+**An attack only counts when something really happens:**
 
-It covers SQL injection (CWE-89), command injection (CWE-78) and path traversal (CWE-22) in Flask-style code.
+| Bug | What DevGuard watches for |
+|---|---|
+| SQL injection (CWE-89) | Our text ends up outside the quotes of a real SQL statement |
+| Command injection (CWE-78) | Our command creates a marker file |
+| Code injection (CWE-94), unsafe deserialization (CWE-502) | Our Python code creates a marker folder |
+| Path traversal (CWE-22) | The app opens a planted file outside its folder, or reveals that it exists |
+| Cross-site scripting (CWE-79) | Our tag arrives in the page as a real HTML tag |
 
-## Try it on GitHub
+The AI never decides whether its own fix works, and it cannot hide a bug: without an attack to back it up, a finding it calls safe is still listed for review.
 
-1. Put this code in a **public** repository.
-2. Open **Actions**, choose **Evaluate**, and press **Run workflow**. The results table appears on the run's page.
-3. To see the bot comment, edit any line of `demo_app/app.py` on a new branch and open a pull request.
+## Results on the demo app
 
-## Results
+`demo_app` has 22 functions: 14 with a planted bug and 8 safe lookalikes. From an [Evaluate run on GitHub Actions](https://github.com/Leviken24/DEVGUARD/actions/runs/52765826962) with no GPU:
 
-`demo_app` has 15 functions: 10 with a planted bug and 5 safe lookalikes. The answer key is checked against real attacks in the test suite.
+| Stage | Bugs found | False alarms |
+|---|---|---|
+| Scanners only | 14 of 14 | 8 |
+| Automatic attacks alone | 14 of 14 | 0 |
+| What the bot reports in the end | 14 of 14 | 0 |
 
-From an [Evaluate run on GitHub Actions](https://github.com/Leviken24/DEVGUARD/actions/runs/52752866725) (Qwen3.5-4B, no GPU, about 8 minutes in total):
+- **The attacks also found 2 bugs nobody planted:** path traversal in `count_lines`, and cross-site scripting in `greet`, which was written as a safe example of something else.
+- **Fixes are the weak spot.** Of those 16 bugs, 9 got a proven fix, one of them on the second try. 5 fixes were rejected, because the attack still worked, and 2 bugs got no usable fix. Rejected fixes are never shown.
+- The AI's answers vary between runs, so expect these fix counts to move a little.
 
-| Stage | Bugs found | False alarms | Precision | Recall |
-|---|---|---|---|---|
-| Scanners only | 10 of 10 | 5 | 67% | 100% |
-| Scanners + AI triage | 8 of 10 | 1 | 89% | 80% |
-| Scanners + AI triage + attack tests | 10 of 10 | 1 | 91% | 100% |
-
-**The AI wrongly called 2 real bugs safe.** The attack tests showed that both could be exploited, so the bot reported them anyway. Without an attack test for those functions, they would have been listed as "probably harmless".
-
-Results vary between runs, even with the same model and code:
-
-| Run | Real bugs the AI called safe | Fixes proposed | Proven | Rejected |
-|---|---|---|---|---|
-| GitHub, Evaluate (above) | 2 | 9 | 5 | 4 |
-| GitHub, [demo pull request](https://github.com/Leviken24/DEVGUARD/pull/1) | 2 | 9 | 6 | 3 |
-| Separate 4-core machine | 0 | 11 | 7 | 4 |
-
-All three runs ended with 10 of 10 bugs reported and 1 false alarm. Every fix that left the attack working or broke the existing tests was rejected, not shown as proven. A scanner warning alone does not reject a fix, so a proven fix can still be flagged (for example `download`).
-
-These functions were written for this project, along with the rules that find them. The numbers show how the pipeline behaves; they do not predict accuracy on other code.
+This app was written for this project, so these numbers show how the pipeline behaves, not how it does on other code.
 
 ## Security design
 
-- **Three separate jobs.** The job that runs the AI never runs the pull request's code. The job that runs the code has no secrets. The job that comments treats everything as plain text.
-- **The bot runs from the base branch**, so a pull request cannot change its own reviewer.
+- **Separate jobs.** The jobs that run the AI never run the repository's code. The jobs that run the code have no secrets and no write access. The job that comments treats everything as plain text.
+- **The bot comes from the base branch or this repository**, so a pull request cannot change its own reviewer.
+- **Attacks run on a copy**, inside the job, with a test client. Nothing listens on the network. Payloads only create an empty marker or name a planted file.
 - **A fix can only replace the body of one function** and add imports. Changes to its name, arguments or decorators are refused.
 - **`# nosec` and `# nosemgrep` are ignored**, so a pull request cannot hide its own bug.
 - **Nothing is merged or edited automatically.**
 
 ## Known limits
 
-- A fix is called "proven" only against the attacks in the test suite. That is strong evidence, not a guarantee.
-- Without an attack test for a function, a fix is labelled "partly checked".
-- The verify job runs the pull request's code, so a malicious author could fake a passing result. Review fixes as you would any other code.
-- The AI is small, so expect missed fixes, wrong reasons and real bugs called safe. Only an attack test can overrule it, so read the "Probably harmless" list too. If it fails to start or answer, the run stops or falls back to scanner findings.
-- The first run downloads about 2.7 GB. Later runs normally use GitHub's cache.
-- Your code stays on the machine running the job, unless you choose a hosted AI service.
+- **Flask only.** Other Python code still gets the scanners and the AI, without attacks.
+- **"Proven" means proven against DevGuard's attacks.** That is strong evidence, not a guarantee. Likewise, code that resists every attack can still have a bug, so those findings stay listed under "Probably harmless".
+- **Attacks can only test what they can reach.** Code that needs a login or saved data may need the two `[attack]` settings above. DevGuard says when it could not reach the flagged line.
+- **It does not look for** missing permission checks, bugs that need several requests, or stored cross-site scripting.
+- The code under test could fake a passing result on purpose. Review fixes as you would any other code.
+- Attack requests are real requests to your app. If the app calls outside services while handling them, those calls happen too, so do not give this workflow any keys.
+- The AI is small. Expect missed fixes, and read the ones it gives you.
+- The first run downloads about 2.7 GB. Later runs normally use GitHub's cache. If nothing is found, the AI is not started at all.
 
 ## Run it locally (optional, Linux or macOS)
 
 ```bash
 pip install -e '.[dev]'
-python -m pytest                       # the AI is replaced by a local stand-in
-devguard scan demo_app/app.py          # no AI needed
-bash scripts/start_model.sh            # Linux x64 only: downloads and starts the AI (2.7 GB)
-devguard run demo_app/app.py           # full pipeline
+python -m pytest                              # the AI is replaced by a local stand-in
+devguard find demo_app/app.py                 # scan and attack, no AI needed
+bash scripts/start_model.sh                   # Linux x64 only: downloads and starts the AI (2.7 GB)
+devguard run demo_app/app.py                  # everything
 ```
 
-`run` and `verify` execute the repository's own code, so only use them on code you trust.
+`find`, `verify` and `run` execute the repository's own code, so only use them on code you trust.
 
 To use any other OpenAI-compatible service instead, set `DEVGUARD_BASE_URL`, `DEVGUARD_MODEL` and `DEVGUARD_API_KEY`. For models that think before answering, also raise `DEVGUARD_MAX_TOKENS`.
 
-## Use it on your own project
-
-Set the test command in `.devguard.toml`. For "proven" fixes, add one attack test per risky function, as in `demo_app/exploits`.
-
 ## Background
 
-Inspired by the concept in Saleem, Laeeq and Abbasi, *AI-DevGuard: An Artificial Intelligence Framework for Automating and Securing the Software Development Life Cycle* (2026), https://doi.org/10.5281/zenodo.19452079. The paper proposes a framework and does not include an implementation. This is an independent, much narrower build, and the verification step is this project's own addition.
+Inspired by the concept in Saleem, Laeeq and Abbasi, *AI-DevGuard: An Artificial Intelligence Framework for Automating and Securing the Software Development Life Cycle* (2026), https://doi.org/10.5281/zenodo.19452079. The paper proposes a framework and does not include an implementation. This is an independent, much narrower build. The automatic attacks and the proof step are this project's own addition.

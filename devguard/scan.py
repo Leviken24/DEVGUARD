@@ -1,15 +1,19 @@
 """Run Semgrep and Bandit, and merge their results into one list."""
+import ast
 import json
 import os
 import subprocess
 import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .source import function_at
 
 RULES = Path(__file__).parent / "rules" / "python.yml"
-CWE = {"sql-injection": "CWE-89", "command-injection": "CWE-78", "path-traversal": "CWE-22"}
+CWE = {"sql-injection": "CWE-89", "command-injection": "CWE-78", "path-traversal": "CWE-22",
+       "cross-site-scripting": "CWE-79", "code-injection": "CWE-94", "unsafe-deserialization": "CWE-502"}
 BANDIT = {"B608": "sql-injection", "B602": "command-injection", "B605": "command-injection"}
 
 
@@ -59,27 +63,64 @@ def python_files(root, wanted=None):
     return sorted(set(files))
 
 
+def without_slices(source):
+    """The same code with x[1:5] written as x[_], line for line.
+
+    Semgrep loses track of request data when it is sliced. Only Semgrep sees this copy.
+    """
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return source
+    lines = [line.encode() for line in source.splitlines(keepends=True)]
+    starts = [0]
+    for line in lines:
+        starts.append(starts[-1] + len(line))
+    data = b"".join(lines)
+    cuts = [(starts[n.lineno - 1] + n.col_offset, starts[n.end_lineno - 1] + n.end_col_offset)
+            for n in ast.walk(tree) if isinstance(n, ast.Slice)]
+    # From the end, so earlier positions stay valid. A slice inside another one is already gone.
+    limit = len(data) + 1
+    for start, end in sorted(cuts, key=lambda c: (c[0], -c[1]), reverse=True):
+        outer = any(s <= start and end <= e and (s, e) != (start, end) for s, e in cuts)
+        if outer or end > limit:
+            continue
+        data = data[:start] + b"_" + b"\n" * data[start:end].count(b"\n") + data[end:]
+        limit = start
+    return data.decode()
+
+
 def scan(root, files):
     if not files:
         return []
     root = Path(root).resolve()
-    raw = []
+    with ThreadPoolExecutor(2) as pool:
+        semgrep, bandit = pool.submit(_semgrep, root, files), pool.submit(_bandit, root, files)
+        return merge(root, semgrep.result() + bandit.result())
+
+
+def _semgrep(root, files):
     # Suppression comments are ignored: a pull request must not be able to hide its own bug.
-    semgrep = _run(["semgrep", "scan", "--config", str(RULES), "--json", "--metrics", "off",
-                    "--disable-version-check", "--disable-nosem", "--no-git-ignore", "--",
-                    *files], root)
+    with tempfile.TemporaryDirectory() as copy:
+        for name in files:
+            target = Path(copy) / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(without_slices((root / name).read_text(encoding="utf-8", errors="replace")),
+                              encoding="utf-8")
+        semgrep = _run(["semgrep", "scan", "--config", str(RULES), "--json", "--metrics", "off",
+                        "--disable-version-check", "--disable-nosem", "--no-git-ignore", "--",
+                        *files], copy)
     if semgrep.get("errors") and not semgrep.get("paths", {}).get("scanned"):
         raise ScanError(f"semgrep scanned nothing: {str(semgrep['errors'])[:800]}")
-    for hit in semgrep["results"]:
-        raw.append((hit["path"], hit["start"]["line"], hit["check_id"].split(".")[-1],
-                    hit["extra"]["message"], "semgrep"))
+    return [(hit["path"], hit["start"]["line"], hit["check_id"].split(".")[-1], hit["extra"]["message"], "semgrep")
+            for hit in semgrep["results"]]
+
+
+def _bandit(root, files):
     bandit = _run([sys.executable, "-m", "bandit", "-q", "--ignore-nosec", "-f", "json",
                    *["./" + f for f in files]], root)
-    for hit in bandit["results"]:
-        if hit["test_id"] in BANDIT:
-            raw.append((hit["filename"], hit["line_number"], BANDIT[hit["test_id"]],
-                        hit["issue_text"], "bandit"))
-    return merge(root, raw)
+    return [(hit["filename"], hit["line_number"], BANDIT[hit["test_id"]], hit["issue_text"], "bandit")
+            for hit in bandit["results"] if hit["test_id"] in BANDIT]
 
 
 def merge(root, raw):

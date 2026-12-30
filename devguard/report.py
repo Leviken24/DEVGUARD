@@ -9,11 +9,15 @@ TITLES = {
     "no_fix": "Needs a manual fix",
     "dismissal_overruled": "AI said safe, but the attack works",
     "not_reproduced": "Could not reproduce",
+    "unverified": "Possible bug",
+    "unconfirmed": "AI thinks this is safe, but nothing confirms it",
     "dismissed": "Probably a false alarm",
 }
+HARMLESS = ("dismissed", "not_reproduced")
 CHECKS = {
     "attack_worked_before": ("Attack worked before the fix", "Attack did not work on the original code"),
     "attack_blocked_after": ("Attack is blocked after the fix", "Attack still works after the fix"),
+    "same_answer": ("A harmless request still gets the same answer", "A harmless request now gets a different answer"),
     "tests_pass": ("Existing tests pass", "Existing tests break"),
     "scanner_clean": ("Scanners no longer flag it", "Scanners still flag it"),
 }
@@ -37,13 +41,44 @@ def fenced(text, language):
     return f"{fence}{language}\n{text}\n{fence}"
 
 
+def _status(item):
+    """The status, also for findings that skipped the AI and the fixing."""
+    outcome = (item.get("attack") or {}).get("outcome")
+    return item.get("status") or {"worked": "no_fix", "blocked": "not_reproduced"}.get(outcome, "unverified")
+
+
+def sarif(items):
+    """The findings in the format of GitHub's Security tab. Harmless ones are left out."""
+    results, rules = [], {}
+    for item in items:
+        if _status(item) in HARMLESS:
+            continue
+        name, cwe = str(item["category"]), str(item["cwe"])
+        rules[name] = {"id": name, "name": name, "shortDescription": {"text": f"{name} ({cwe})"},
+                       "properties": {"tags": ["security", f"external/cwe/{cwe.lower()}"], "security-severity": "8.8"}}
+        attack = item.get("attack") or {}
+        proven = attack.get("outcome") == "worked" or (item.get("checks") or {}).get("attack_worked_before") is True
+        text = "A real attack on this function worked" + (f": {attack['proof']}." if attack.get("proof") else ".") \
+            if proven else "Possible bug, not confirmed by an attack. " + str(item["message"])
+        results.append({"ruleId": name, "level": "error" if proven else "warning",
+                        "message": {"text": f"{name} in {item['function'] or 'module'}. {text}"},
+                        "locations": [{"physicalLocation": {"artifactLocation": {"uri": str(item["path"])},
+                                                            "region": {"startLine": int(item["line"])}}}],
+                        "partialFingerprints": {"devguard/v1": str(item["id"])}})
+    return {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
+            "runs": [{"tool": {"driver": {"name": "DevGuard", "rules": list(rules.values()),
+                                          "informationUri": "https://github.com/Leviken24/DEVGUARD"}},
+                      "results": results}]}
+
+
 def comment(items):
+    items = [{"status": _status(i), "checks": {}, "reason": "", "note": "", "fix": None, **i} for i in items]
     lines = [MARKER, "## AI-DevGuard", ""]
     if not items:
-        return "\n".join(lines + ["No SQL injection, command injection or path traversal found in the changed files."])
+        return "\n".join(lines + ["No known kind of security bug found in the changed files."])
     order = list(TITLES)
     items = sorted(items, key=lambda i: order.index(i["status"]))
-    hidden = [i for i in items if i["status"] in ("dismissed", "not_reproduced")]
+    hidden = [i for i in items if i["status"] in HARMLESS]
     shown = [i for i in items if i not in hidden]
     proven = sum(i["status"] == "proven" for i in items)
     lines += [f"**{len(shown)} to review, {proven} with a proven fix, {len(hidden)} probably harmless.** "
@@ -56,23 +91,40 @@ def comment(items):
             lines += [f"**AI's view:** {clean(item['reason'])}", ""]
         for key, value in item["checks"].items():
             lines.append(f"- {'✅' if value else '❌'} {CHECKS[key][0 if value else 1]}")
+        proof = item.get("attack") or {}
+        if proof.get("outcome") == "worked":
+            lines += ["", f"**Proof:** {clean(proof.get('proof', ''))}. The request, to repeat on a test copy:", "",
+                      fenced(str(proof.get("request", ""))[:1500], "bash"), ""]
+        elif proof.get("why") and item["status"] in ("unverified", "unconfirmed", "partly_checked", "no_fix"):
+            lines.append(f"- No automatic attack was possible: {clean(proof['why'])}")
+        if item["status"] == "unconfirmed":
+            lines.append("- No attack was able to test this, and the AI is often wrong. Check it yourself.")
         if item["note"]:
             lines.append(f"- {clean(item['note'])}")
+        if item.get("tries", 1) > 1 and item["fix"]:
+            lines.append("- This is the AI's second try, after the first fix failed or was missing.")
         # A rejected fix is never shown: someone might paste it.
         if item["fix"] and item["status"] in ("proven", "partly_checked"):
             if item["status"] == "partly_checked":
-                lines.append("- There is no complete attack test for this function, so review it carefully.")
+                lines.append("- No attack was able to test this fix fully, so review it carefully.")
             lines += ["", f"**Suggested fix:** {clean(item['fix']['explanation'])}", "",
                       fenced(item["fix"]["diff"], "diff")]
         lines.append("")
     if hidden:
         lines += ["<details><summary>Probably harmless</summary>", ""]
         lines += [f"- {code(i['path'])} line {clean(i['line'])}, {clean(i['category'])} in {code(i['function'])}: "
-                  + ("the test attack did not work." if i["status"] == "not_reproduced" else clean(i["reason"]))
+                  + _why_harmless(i)
                   for i in hidden]
         lines += ["", "</details>"]
     text = "\n".join(lines)
     return text if len(text) < 60000 else text[:59000] + "\n\n(The rest was cut because it is too long.)"
+
+
+def _why_harmless(item):
+    if item["status"] == "dismissed":
+        return clean(item["reason"])
+    tried = (item.get("attack") or {}).get("tried")
+    return f"{clean(tried)} attacks reached this function and none worked." if tried else "the test attack did not work."
 
 
 def _scores(flagged, bugs):
@@ -86,7 +138,8 @@ def evaluation(items, truth, model):
     known = {(name, t["category"]) for name, t in truth.items()}
     bugs = {(name, t["category"]) for name, t in truth.items() if t["vulnerable"]}
     key = lambda i: (i["function"], i["category"])
-    found = {key(i) for i in items} & known
+    found = {key(i) for i in items if i["tools"] != ["attack"]} & known
+    attacked = any((i.get("attack") or {}).get("outcome") in ("worked", "blocked") for i in items)
     kept = {key(i) for i in items if i["verdict"] != "false_positive"} & known
     triaged = sum(bool(i.get("triaged")) for i in items)
     count = lambda status: sum(i["status"] == status for i in items)
@@ -96,13 +149,22 @@ def evaluation(items, truth, model):
              f"Model: `{model}`.", "",
              "| Stage | Bugs found | False alarms | Precision | Recall |", "|---|---|---|---|---|",
              f"| Scanners only | {_scores(found, bugs)} |"]
-    if triaged:
+    if attacked:
+        lines.append(f"| Automatic attacks alone | {_scores({key(i) for i in items if (i.get('attack') or {}).get('outcome') == 'worked'} & known, bugs)} |")
+        shown = {key(i) for i in items if i["status"] not in ("dismissed", "not_reproduced")} & known
+        lines.append(f"| What the bot reports in the end | {_scores(shown, bugs)} |")
+    elif triaged:
         lines.append(f"| Scanners + AI triage | {_scores(kept, bugs)} |")
-    lines += ["", f"- Findings reviewed by the AI: {triaged} of {len(items)}",
-              f"- Fixes proposed: {proposed}", f"- Fixes proven: {count('proven')}",
+        shown = {key(i) for i in items if i["status"] not in ("dismissed", "not_reproduced")} & known
+        lines.append(f"| Scanners + AI triage + attack tests | {_scores(shown, bugs)} |")
+    lines += ["", f"- Findings only the AI could judge, because no attack reached them: {triaged} of {len(items)}",
+              f"- Fixes proposed: {proposed}", f"- Fixes proven: {count('proven')}, of which {sum(i['status'] == 'proven' and i.get('tries', 1) > 1 for i in items)} on the second try",
               f"- Fixes rejected by the checks: {count('rejected')}",
-              f"- Real bugs the AI wrongly dismissed: {len(found & bugs) - len(kept & bugs)}"]
-    if not triaged:
+              f"- Real bugs the AI wrongly called safe: {len((found - kept) & bugs)}"]
+    extra = sorted({key(i) for i in items if (i.get("attack") or {}).get("outcome") == "worked"} - known)
+    if extra:
+        lines.append(f"- Also proven by an attack, but not planted on purpose: {', '.join(f'{c} in `{n}`' for n, c in extra)}")
+    if not triaged and not proposed:
         lines += ["", "**The AI did not run, so this is not an AI result.** "
                   + next((i["note"] for i in items if i["note"]), "")]
     return "\n".join(lines)

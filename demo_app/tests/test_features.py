@@ -1,4 +1,8 @@
 """Normal behaviour. A fix that breaks any of these is rejected."""
+import base64
+import hashlib
+import hmac
+import pickle
 
 
 def test_find_user(client):
@@ -64,3 +68,36 @@ def test_avatar(client):
 
 def test_report(client):
     assert client.get("/report?name=readme.txt").status_code == 200
+
+
+def test_hello(client):
+    assert client.get("/hello?name=Asha").text == "<h1>Hello Asha</h1>"
+
+
+def test_show_comment(client):
+    assert client.get("/comment?text=nice+pen").text == "<p class='comment'>nice pen</p>"
+
+
+def test_badge(client):
+    assert client.get("/badge?label=new").text == "<span>new</span>"
+
+
+def test_calculate(client):
+    assert client.get("/calculate", query_string={"sum": "2+3"}).json == {"result": 5}
+    assert client.get("/calculate", query_string={"sum": "10+20+3"}).json == {"result": 33}
+
+
+def test_total(client):
+    assert client.get("/total", query_string={"sum": "2+3"}).json == {"result": 5}
+
+
+def test_import_settings(client):
+    assert client.post("/settings", data="theme: dark\nsize: 3").json == {"theme": "dark"}
+
+
+def test_load_session(client):
+    data = pickle.dumps({"user": "asha"})
+    signature = hmac.new(client.application.config["SIGNING_KEY"], data, hashlib.sha256).hexdigest()
+    client.set_cookie("session", base64.b64encode(data).decode())
+    client.set_cookie("signature", signature)
+    assert client.get("/session").json == {"user": "asha"}

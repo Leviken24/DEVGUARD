@@ -1,4 +1,4 @@
-from devguard.report import clean, comment, evaluation, fenced
+from devguard.report import clean, comment, evaluation, fenced, sarif
 
 
 def item(**changes):
@@ -32,10 +32,21 @@ def test_evaluation_counts():
     out = evaluation(items, truth, "m")
     assert "| Scanners only | 2 of 2 | 1 | 67% | 100% |" in out
     assert "| Scanners + AI triage | 1 of 2 | 0 | 100% | 50% |" in out
-    assert "wrongly dismissed: 1" in out
+    assert "wrongly called safe: 1" in out
 
 
 def test_evaluation_says_when_ai_did_not_run():
     out = evaluation([item(function="a", note="AI step skipped: x.")],
                      {"a": {"vulnerable": True, "category": "sql-injection"}}, "m")
     assert "not an AI result" in out and "AI triage" not in out
+
+
+def test_security_tab_gets_real_bugs_but_not_harmless_ones():
+    worked = {"outcome": "worked", "proof": "our command ran on the server"}
+    items = [item(status="proven", attack=worked), item(id="b", status="not_reproduced"), item(id="c", status="unconfirmed")]
+    unchecked = [{k: v for k, v in item(id=i, attack=a).items() if k not in ("status", "checks", "fix", "verdict")}
+                 for i, a in (("d", worked), ("e", {"outcome": "blocked"}), ("f", None))]
+    results = sarif(items + unchecked)["runs"][0]["results"]
+    assert [(r["partialFingerprints"]["devguard/v1"], r["level"]) for r in results] == [
+        ("a", "error"), ("c", "warning"), ("d", "error"), ("f", "warning")]
+    assert "2 to review" in comment(unchecked) and "Possible bug" in comment(unchecked)

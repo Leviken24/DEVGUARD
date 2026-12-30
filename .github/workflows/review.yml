@@ -1,0 +1,291 @@
+name: Review
+
+# The whole of DevGuard, for any repository. See "Use it on your own project" in the README.
+# Separate jobs, so that no job both holds a useful token and runs the repository's code.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Which version of DevGuard to use (a tag, branch or commit)
+        type: string
+        default: main
+      python-version:
+        type: string
+        default: "3.12"
+      files:
+        description: Files to check, separated by spaces. Empty means the files that changed.
+        type: string
+        default: ""
+      fix:
+        description: Ask the AI for fixes. Without it, DevGuard only finds and attacks.
+        type: boolean
+        default: true
+      truth:
+        description: Answer key to score the results against
+        type: string
+        default: ""
+
+permissions: {}
+
+jobs:
+  find: # Scans the code and attacks the running app. Has no secrets and no write access.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      count: ${{ steps.find.outputs.count }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: target
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: Leviken24/DEVGUARD
+          ref: ${{ inputs.version }}
+          path: tool
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+      - run: pip install -q ./tool
+      - run: |
+          if [ -f target/requirements.txt ]; then pip install -q -r target/requirements.txt
+          elif [ -f target/pyproject.toml ]; then pip install -q ./target; fi
+      - env:
+          FILES: ${{ inputs.files }}
+        run: |
+          if [ -n "$FILES" ]; then
+            tr ' ' '\0' <<< "$FILES" | tr -d '\n' > changed.txt
+          else
+            git -C target diff -z --name-only --diff-filter=ACMR HEAD^1 HEAD -- '*.py' > changed.txt
+          fi
+      - id: find
+        run: |
+          if ! devguard find --help > /dev/null 2>&1; then
+            echo "::warning::This version of DevGuard is older than the workflow, so nothing was checked."
+            exit 0
+          fi
+          devguard find --root target --files-from changed.txt --out out/findings.json
+          echo "count=$(python -c 'import json; print(len(json.load(open("out/findings.json"))["items"]))')" >> "$GITHUB_OUTPUT"
+      - if: steps.find.outputs.count != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: findings
+          path: out/findings.json
+
+  propose: # Runs the AI model. Reads the code but never runs it.
+    needs: find
+    if: inputs.fix && needs.find.outputs.count > 0
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: target
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: Leviken24/DEVGUARD
+          ref: ${{ inputs.version }}
+          path: tool
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+      - run: pip install -q ./tool
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/devguard-model/server.tar.gz
+            ~/.cache/devguard-model/model.gguf
+          key: devguard-model-${{ hashFiles('tool/scripts/start_model.sh') }}
+      - run: bash tool/scripts/start_model.sh
+      - uses: actions/download-artifact@v8
+        with:
+          name: findings
+          path: out
+      - run: devguard propose --root target --in out/findings.json --out out/proposals.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: proposals
+          path: out/proposals.json
+
+  verify: # Runs the repository's code with each fix. Has no secrets and no write access.
+    needs: propose
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: target
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: Leviken24/DEVGUARD
+          ref: ${{ inputs.version }}
+          path: tool
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+      - run: pip install -q ./tool
+      - run: |
+          if [ -f target/requirements.txt ]; then pip install -q -r target/requirements.txt
+          elif [ -f target/pyproject.toml ]; then pip install -q ./target; fi
+      - uses: actions/download-artifact@v8
+        with:
+          name: proposals
+          path: out
+      - run: devguard verify --root target --in out/proposals.json --out out/results.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: first-results
+          path: out/results.json
+
+  retry: # The AI tries once more on fixes that failed. Never runs the code.
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: target
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: Leviken24/DEVGUARD
+          ref: ${{ inputs.version }}
+          path: tool
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+      - run: pip install -q ./tool
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/devguard-model/server.tar.gz
+            ~/.cache/devguard-model/model.gguf
+          key: devguard-model-${{ hashFiles('tool/scripts/start_model.sh') }}
+      - run: bash tool/scripts/start_model.sh
+      - uses: actions/download-artifact@v8
+        with:
+          name: first-results
+          path: out
+      - run: | # If the second try cannot run, the first results still get posted.
+          devguard retry --root target --in out/results.json --out out/proposals.json || {
+            echo "::warning::The second try did not run, so the first results are used."
+            cp out/results.json out/proposals.json
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: second-proposals
+          path: out/proposals.json
+
+  verify_again: # Same rules as verify: no secrets and no write access.
+    needs: retry
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: target
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: Leviken24/DEVGUARD
+          ref: ${{ inputs.version }}
+          path: tool
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+      - run: pip install -q ./tool
+      - run: |
+          if [ -f target/requirements.txt ]; then pip install -q -r target/requirements.txt
+          elif [ -f target/pyproject.toml ]; then pip install -q ./target; fi
+      - uses: actions/download-artifact@v8
+        with:
+          name: second-proposals
+          path: out
+      - run: devguard verify --root target --in out/proposals.json --out out/results.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: results
+          path: out/results.json
+
+  report: # Can write to the pull request and the Security tab. Treats the results as plain data.
+    needs: [find, verify_again]
+    if: ${{ !cancelled() && needs.find.outputs.count != '' && (needs.verify_again.result == 'success' || needs.find.outputs.count == 0 || !inputs.fix) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+      security-events: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: target
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: Leviken24/DEVGUARD
+          ref: ${{ inputs.version }}
+          path: tool
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.verify_again.result == 'success' && 'results' || 'findings' }}
+          path: out
+      - run: |
+          mv out/*.json results.json
+          PYTHONPATH=tool python -m devguard.cli report --in results.json --out comment.md
+          PYTHONPATH=tool python -m devguard.cli sarif --in results.json --out devguard.sarif
+      - if: inputs.truth != ''
+        env:
+          TRUTH: ${{ inputs.truth }}
+        run: |
+          PYTHONPATH=tool python -m devguard.cli evaluate --in results.json --truth "target/$TRUTH" --out evaluation.md
+          tee -a "$GITHUB_STEP_SUMMARY" < evaluation.md
+      - run: tee -a "$GITHUB_STEP_SUMMARY" < comment.md
+      # Pull requests from forks get a read-only token, so they only get the summary above.
+      - if: inputs.truth == '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        continue-on-error: true # Private repositories need a paid plan for the Security tab.
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: devguard.sarif
+          category: devguard
+          checkout_path: target
+      - if: inputs.truth == '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          old=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- ai-devguard -->"))) | .id' | head -n 1)
+          if [ -n "$old" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$old" -F body=@comment.md > /dev/null
+          else
+            gh api "repos/$REPO/issues/$PR/comments" -F body=@comment.md > /dev/null
+          fi

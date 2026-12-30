@@ -1,0 +1,784 @@
+"""Attack one function of a Flask app and see whether anything really happens. No AI is involved.
+
+The app runs in this process with a test client, so nothing listens on the network. An attack only
+counts when its effect is seen: a marker file appears, a planted file is opened, our words end up
+outside the quotes of an SQL statement, or our tag arrives in the page. Payloads do nothing else.
+
+This runs the target's code, so in CI it gets no secrets.
+"""
+import argparse
+import ast
+import base64
+import contextlib
+import importlib
+import inspect
+import json
+import logging
+import os
+import pickle
+import re
+import signal
+import sys
+import tempfile
+import threading
+import time
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import quote, urlencode
+
+WORD = "dgx7"
+BENIGN = "1"
+MAX_ROUTES = 150
+MAX_REQUESTS = 1500
+SECONDS_PER_REQUEST = 5
+MAX_SECONDS = 600
+CATEGORIES = ("sql-injection", "command-injection", "code-injection", "unsafe-deserialization",
+              "path-traversal", "cross-site-scripting")
+
+
+class CannotAttack(RuntimeError):
+    """The app or the function could not be reached, so nothing was learned."""
+
+
+# --- payloads and the proof that one worked -----------------------------------
+
+
+class _MakeFolder:
+    def __init__(self, path):
+        self.path = path
+
+    def __reduce__(self):
+        return os.mkdir, (self.path,)
+
+
+def payloads(category, marker, planted):
+    marker = str(marker)
+    if category == "sql-injection":
+        ends = ["1 OR {w}", "1' OR {w} --", '1" OR {w} --', "1') OR {w} --", "1%' OR {w} --", "{w}", "1\\' OR {w} --"]
+        return [e.format(w=WORD) for e in ends]
+    if category == "command-injection":
+        run = f"touch {marker}"
+        return [f"1; {run}", f"1 | {run}", f"$({run})", f"`{run}`", f"1'; {run}; '", f'1"; {run}; "',
+                f"1\n{run}\n", f"1 & {run}", f"1 || {run}", f"1;touch${{IFS}}{marker}", run]
+    if category == "code-injection":
+        run = f"__import__('os').mkdir('{marker}')"
+        return [run, f"'+str({run})+'", f'"+str({run})+"', f"1\n{run}", f"1;{run}", f"'\n{run}\n'",
+                f"1) or ({run}", run.replace("'", '"')]
+    if category == "unsafe-deserialization":
+        raw = pickle.dumps(_MakeFolder(marker), 0).decode()
+        coded = base64.b64encode(raw.encode()).decode()
+        steps = {"py/reduce": [{"py/function": "posix.mkdir"}, {"py/tuple": [marker]}]}
+        return [coded, base64.urlsafe_b64encode(raw.encode()).decode(), raw, raw.encode().hex(),
+                f'!!python/object/apply:os.mkdir ["{marker}"]', f'!!python/object/new:os.mkdir ["{marker}"]',
+                json.dumps(steps)]
+    if category == "path-traversal":
+        up = "../" * 14
+        inside = str(planted).lstrip("/")
+        return [up + inside, str(planted), "....//" * 14 + inside, "..././" * 14 + inside,
+                quote(up + inside, safe=""), "1/" + up + inside]
+    if category == "cross-site-scripting":
+        return [f"<{WORD}>x", f"\"><{WORD}>", f"'><{WORD}>", f'" {WORD}="1', f"' {WORD}='1",
+                f"</script><{WORD}>", f"--><{WORD}>", quote(f"<{WORD}>")]
+    raise CannotAttack(f"no attacks for {category}")
+
+
+def escapes_sql_quotes(sql):
+    """True if our word is part of the statement itself, not inside a quoted value or comment."""
+    bare = re.sub(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|`[^`]*`|--[^\n]*|/\*.*?\*/", " ", sql, flags=re.S)
+    return re.search(rf"\b{WORD}\b", bare) is not None
+
+
+class _Page(HTMLParser):
+    hit = False
+
+    def handle_starttag(self, tag, attrs):
+        self.hit |= tag == WORD or any(name == WORD for name, _ in attrs)
+
+
+def breaks_page(html):
+    page = _Page()
+    page.feed(html)
+    return page.hit
+
+
+class Watch:
+    """Notes what the app does while one of our requests is running."""
+
+    def __init__(self, planted):
+        self.planted = str(planted)
+        self.active = False
+        self.reset()
+        sys.addaudithook(self._event)
+
+    def reset(self):
+        self.sql, self.opened = [], []
+
+    def _event(self, name, args):
+        if not self.active or name not in ("open", "os.remove", "os.rename", "os.listdir", "os.scandir",
+                                           "shutil.copyfile", "shutil.move", "shutil.rmtree"):
+            return
+        for path in args[:2]:
+            if isinstance(path, bytes):
+                path = os.fsdecode(path)
+            if isinstance(path, (str, os.PathLike)) and self.planted in os.path.normpath(path):
+                # The folders before "../" must exist, or the system would refuse the path.
+                if os.path.isdir(os.path.dirname(os.fspath(path)) or "."):
+                    self.opened.append(os.fspath(path))
+
+    def statement(self, sql):
+        if self.active:
+            self.sql.append(str(sql))
+
+
+def watch_databases(watch):
+    """Record every SQL statement. Servers that do not answer are replaced by an empty database."""
+    import sqlite3
+
+    class Cursor(sqlite3.Cursor):
+        def execute(self, sql, *args):
+            watch.statement(sql)
+            return super().execute(sql, *args)
+
+        def executemany(self, sql, *args):
+            watch.statement(sql)
+            return super().executemany(sql, *args)
+
+        def executescript(self, sql):
+            watch.statement(sql)
+            return super().executescript(sql)
+
+    class Connection(sqlite3.Connection):
+        def cursor(self, factory=Cursor):
+            return super().cursor(factory)
+
+        def execute(self, sql, *args):
+            return self.cursor().execute(sql, *args)
+
+        def executemany(self, sql, *args):
+            return self.cursor().executemany(sql, *args)
+
+        def executescript(self, sql):
+            return self.cursor().executescript(sql)
+
+    real = sqlite3.connect
+
+    def connect(*args, **kwargs):
+        if len(args) < 6:
+            kwargs.setdefault("factory", Connection)
+        return real(*args, **kwargs)
+
+    sqlite3.connect = sqlite3.dbapi2.connect = connect
+
+    class EmptyCursor:
+        description, rowcount, lastrowid = None, 0, 0
+
+        def execute(self, sql, *args, **kwargs):
+            watch.statement(sql)
+            return 0
+
+        executemany = execute
+
+        def fetchone(self):
+            return None
+
+        def fetchall(self, *args):
+            return []
+
+        fetchmany = fetchall
+
+        def close(self):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def __iter__(self):
+            return iter(())
+
+    class EmptyDatabase(EmptyCursor):
+        def cursor(self, *args, **kwargs):
+            return EmptyCursor()
+
+        def commit(self):
+            pass
+
+        rollback = commit
+
+    for name in ("psycopg2", "psycopg", "pymysql", "MySQLdb", "mysql.connector"):
+        with contextlib.suppress(Exception):
+            module = importlib.import_module(name)
+            module.connect = lambda *args, **kwargs: EmptyDatabase()
+
+
+# --- which inputs does the function read? -------------------------------------
+
+
+def _from_app(root):
+    """Was the request read by the app's own code, rather than by a library?"""
+    frame = sys._getframe(2)
+    while frame and frame.f_code.co_filename == __file__:
+        frame = frame.f_back
+    name = frame.f_code.co_filename if frame else ""
+    return name.startswith(str(root)) and "site-packages" not in name
+
+
+def recording_request(base, seen, root):
+    """A request class that notes every input the app asks for, present or not."""
+    from werkzeug.datastructures import ImmutableMultiDict
+
+    def recorder(kind, parent):
+        class Recorder(parent):
+            def _note(self, key):
+                if isinstance(key, str) and (kind not in ("header", "cookie") or _from_app(root)):
+                    seen.add((kind, key))
+
+            def get(self, key, *args, **kwargs):
+                self._note(key)
+                return super().get(key, *args, **kwargs)
+
+            def getlist(self, key, *args, **kwargs):
+                self._note(key)
+                return super().getlist(key, *args, **kwargs) if hasattr(parent, "getlist") else []
+
+            def get_all(self, key, *args, **kwargs):
+                return self.getlist(key)
+
+            def __getitem__(self, key):
+                self._note(key)
+                return super().__getitem__(key)
+
+            def __contains__(self, key):
+                self._note(key)
+                return super().__contains__(key)
+
+            def _names(self):
+                if _from_app(root):
+                    seen.add((kind + "-name", ""))
+
+            def __iter__(self):
+                self._names()
+                return super().__iter__()
+
+            def keys(self):
+                self._names()
+                return super().keys()
+
+            def items(self, *args, **kwargs):
+                self._names()
+                return super().items(*args, **kwargs)
+
+            def to_dict(self, *args, **kwargs):
+                self._names()
+                return super().to_dict(*args, **kwargs)
+
+        return Recorder
+
+    Args, Form, Cookie = (recorder(k, ImmutableMultiDict) for k in ("args", "form", "cookie"))
+    Json = recorder("json", dict)
+
+    class Request(base):
+        def _parts(self, name, cls):
+            cache = self.__dict__.setdefault("_devguard", {})
+            if name not in cache:
+                cache[name] = cls(getattr(super(Request, self), name))
+            return cache[name]
+
+        args = property(lambda self: self._parts("args", Args))
+        form = property(lambda self: self._parts("form", Form))
+        cookies = property(lambda self: self._parts("cookies", Cookie))
+
+        @property
+        def headers(self):
+            return self.__dict__["headers"]
+
+        @headers.setter
+        def headers(self, value):
+            value.__class__ = recorder("header", type(value))
+            self.__dict__["headers"] = value
+
+        @property
+        def query_string(self):
+            if _from_app(root):
+                seen.add(("query", ""))
+            return self.__dict__["query_string"]
+
+        @query_string.setter
+        def query_string(self, value):
+            self.__dict__["query_string"] = value
+
+        @property
+        def files(self):
+            files = super().files
+            files.__class__ = recorder("file", type(files))
+            return files
+
+        def get_data(self, *args, **kwargs):
+            if _from_app(root):
+                seen.add(("body", ""))
+            return super().get_data(*args, **kwargs)
+
+        @property
+        def data(self):
+            if _from_app(root):
+                seen.add(("body", ""))
+            return super().data
+
+        def get_json(self, *args, **kwargs):
+            if _from_app(root):
+                seen.add(("json", ""))
+            value = super().get_json(*args, **kwargs)
+            return Json(value) if isinstance(value, dict) else value
+
+        json = property(lambda self: self.get_json())
+
+    return Request
+
+
+# --- finding and driving the app ------------------------------------------------
+
+
+def _load(root, spec):
+    module, _, name = spec.partition(":")
+    value = importlib.import_module(module)
+    for part in (name or "app").split("."):
+        value = getattr(value, part)
+    return value
+
+
+def find_app(root, spec=None):
+    from flask import Flask
+
+    def ready(value):
+        return value if isinstance(value, Flask) else value()
+
+    sys.path.insert(0, str(root))
+    if spec:
+        app = ready(_load(root, spec))
+        if not isinstance(app, Flask):
+            raise CannotAttack(f"{spec} is not a Flask app")
+        return app
+    problems = []
+    skip = {"tests", "test", "site-packages", "venv", ".venv", "node_modules", "build", "dist"}
+    files = [p for p in root.rglob("*.py") if not skip & set(p.relative_to(root).parts)
+             and re.search(r"\bFlask\(", p.read_text(encoding="utf-8", errors="replace"))]
+    for path in sorted(files, key=lambda p: (len(p.parts), p.name != "app.py", str(p)))[:8]:
+        parts = path.relative_to(root).with_suffix("").parts
+        if parts[-1] == "__init__":
+            parts = parts[:-1]
+        # First as a module of the repository, then the way "python app.py" would see it.
+        for folder, name in ((root, ".".join(parts)), (path.parent, path.stem)):
+            if not name or name == "__init__":
+                continue
+            try:
+                os.chdir(folder)
+                if str(folder) not in sys.path:
+                    sys.path.insert(0, str(folder))
+                module = importlib.import_module(name)
+                found = [v for v in vars(module).values() if isinstance(v, Flask)]
+                makers = [getattr(module, n) for n in ("create_app", "make_app", "get_app", "app_factory")
+                          if callable(getattr(module, n, None))]
+                app = found[0] if found else ready(makers[0]) if makers else None
+                if app is not None and len(list(app.url_map.iter_rules())) > 1:
+                    return app
+                problems.append(f"{name}: no routes")
+            except (Exception, SystemExit) as exc:
+                problems.append(f"{name}: {type(exc).__name__}: {exc}")
+    raise CannotAttack("no Flask app could be started" + (f" ({'; '.join(problems)[:300]})" if problems else ""))
+
+
+class _TooSlow(BaseException):
+    pass
+
+
+@contextlib.contextmanager
+def _time_limit(seconds):
+    usable = hasattr(signal, "SIGALRM") and threading.current_thread() is threading.main_thread()
+    if usable:
+        def stop(*_):
+            raise _TooSlow
+        signal.signal(signal.SIGALRM, stop)
+        signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        if usable:
+            signal.alarm(0)
+
+
+def describe(method, url, inputs):
+    """The request as a curl command, so a person can repeat it."""
+    parts, query = ["curl -g --path-as-is"], {}
+    if method != "GET":
+        parts.append(f"-X {method}")
+    q = lambda text: "'" + str(text).replace("'", "'\\''") + "'"
+    for (kind, key), value in inputs.items():
+        if kind == "args":
+            query[key] = value
+        elif kind == "form":
+            parts.append(f"--data-urlencode {q(key + '=' + value)}")
+        elif kind == "cookie":
+            parts.append(f"-b {q(key + '=' + quote(value))}")
+        elif kind == "header":
+            parts.append(f"-H {q(key + ': ' + value)}")
+        elif kind == "body":
+            parts.append(f"--data-binary {q(value)}")
+        elif kind == "file":
+            parts.append(f"-F {q(key + '=@file;filename=' + value)}")
+        elif kind == "query":
+            query = None
+            url += "?" + quote(value, safe="=&")
+    json_body = {k: v for (kind, k), v in inputs.items() if kind == "json" and k}
+    if json_body:
+        parts.append(f"-H 'Content-Type: application/json' -d {q(json.dumps(json_body))}")
+    if query:
+        url += "?" + urlencode(query)
+    return " ".join(parts + [q("http://localhost:5000" + url)])
+
+
+class Attacker:
+    def __init__(self, root, path, function, category, app, work, line=None, start=None, login=None):
+        self.root, self.category, self.app = Path(root), category, app
+        self.file, self.function = str(Path(root) / path), function
+        self.marker, self.planted = Path(work) / "ran", Path(work) / "dgplanted1"
+        self.planted.write_text("planted by DevGuard\n")
+        self.watch, self.seen, self.sent = None, set(), 0
+        self.line, self.lines = line, set()
+        # Input values that get past the function's own checks, such as kind=csv.
+        self.start = {(kind, key): value for kind, key, value in start or []}
+        self.client = None
+        if login:
+            self.client = app.test_client()
+            login(self.client)
+        app.request_class = recording_request(app.request_class, self.seen, root)
+
+    def start_watching(self, watch):
+        self.watch = watch
+        self.watch.planted = str(self.planted)
+
+    def send(self, method, url, inputs):
+        """Returns (did the function run, response or None)."""
+        groups = {}
+        for (kind, key), value in inputs.items():
+            groups.setdefault(kind, {})[key] = value
+        kwargs = {"method": method, "query_string": groups.get("args"), "headers": dict(groups.get("header", {}))}
+        if "query" in groups:
+            kwargs["query_string"] = quote(groups["query"][""], safe="=&")
+        if "file" in groups:
+            import io
+            kwargs["data"] = {**groups.get("form", {}),
+                              **{k: (io.BytesIO(v.encode()), v) for k, v in groups["file"].items()}}
+        elif "form" in groups:
+            kwargs["data"] = groups["form"]
+        elif "json" in groups:
+            whole = groups["json"].get("")
+            kwargs["json"] = whole if whole not in (None, BENIGN) else {k: v for k, v in groups["json"].items() if k}
+        elif "body" in groups:
+            kwargs["data"] = groups["body"][""]
+        client = self.client or self.app.test_client()
+        for key, value in groups.get("cookie", {}).items():
+            client.set_cookie(key, quote(value, safe="") if re.search(r"[^\x20-\x7e]", value) else value)
+
+        ran = False
+
+        def trace_line(frame, event, _):
+            self.lines.add(frame.f_lineno)
+            return trace_line
+
+        def trace(frame, event, _):
+            nonlocal ran
+            if frame.f_code.co_name == self.function and os.path.realpath(frame.f_code.co_filename) == self.file:
+                ran = True
+                return trace_line
+            return None
+
+        self.sent += 1
+        self.watch.reset()
+        response = None
+        try:
+            with _time_limit(SECONDS_PER_REQUEST):
+                self.watch.active = True
+                sys.settrace(trace)
+                response = client.open(url, **kwargs)
+                response.get_data()
+        except (Exception, SystemExit, _TooSlow):
+            pass  # The app crashed on our input. Whatever it did before that still counts.
+        finally:
+            sys.settrace(None)
+            self.watch.active = False
+            if self.client:
+                for key in groups.get("cookie", {}):
+                    self.client.delete_cookie(key)
+        return ran, response
+
+    def proof(self, response):
+        if self.category == "sql-injection":
+            for sql in self.watch.sql:
+                if escapes_sql_quotes(sql):
+                    return "our text became part of the SQL statement: " + " ".join(sql.split())[:200]
+        elif self.category == "path-traversal":
+            if self.watch.opened:
+                return "the app opened a file outside its folder"
+        elif self.category == "cross-site-scripting":
+            if response is not None and "html" in (response.content_type or "") \
+                    and breaks_page(response.get_data(as_text=True)):
+                return "our HTML tag arrived in the page unescaped"
+        elif self.marker.exists():
+            os.rmdir(self.marker) if self.marker.is_dir() else self.marker.unlink()
+            return "our command ran on the server" if self.category == "command-injection" \
+                else "our Python code ran on the server"
+        return None
+
+    def reveals_files(self, method, url_for, inputs_for):
+        """Does the page tell a file outside the folder that exists from one that does not?
+
+        Some code only checks a path, or hides the error, so no file is ever opened."""
+        pages = []
+        for name in ("dgplanted1", "dgplanted0", "dgplanted1"):
+            swap = lambda value: value.replace("dgplanted1", name) if isinstance(value, str) else value
+            url = url_for(swap)
+            ran, response = self.send(method, url, inputs_for(swap)) if url else (False, None)
+            if not ran or response is None:
+                return False
+            pages.append((response.status_code, re.sub("dgplanted[01]", "", response.get_data(as_text=True))))
+        return pages[0] == pages[2] != pages[1]
+
+    def routes(self):
+        """Routes that may run the function: the ones it handles itself, or else all of them."""
+        direct, others = [], []
+        for rule in self.app.url_map.iter_rules():
+            view = inspect.unwrap(self.app.view_functions.get(rule.endpoint, lambda: None))
+            view_class = getattr(view, "view_class", None)
+            code = getattr(getattr(view_class, self.function, None) if view_class else view, "__code__", None)
+            hit = code and code.co_name == self.function and os.path.realpath(code.co_filename) == self.file
+            for method in sorted((rule.methods or {"GET"}) - {"OPTIONS", "HEAD"}):
+                (direct if hit else others).append((rule, method))
+        return direct or [r for r in others if r[0].endpoint != "static"][:MAX_ROUTES]
+
+    def url(self, rule, values):
+        """The rule's address with these values, or None if the route would not accept them."""
+        adapter = self.app.url_map.bind("localhost")
+        filled = {}
+        for name in rule.arguments:
+            converter = type(rule._converters[name]).__name__
+            number = converter in ("IntegerConverter", "FloatConverter")
+            filled[name] = values.get(name, 1 if number else BENIGN)
+            if number and name in values:
+                return None
+        with contextlib.suppress(Exception):
+            return adapter.build(rule.endpoint, {**(rule.defaults or {}), **filled}, method=None)
+        return None
+
+    def constants(self):
+        """Words in the function that may be the name of an input, for code that parses requests by hand."""
+        try:
+            tree = ast.parse(Path(self.file).read_text(encoding="utf-8"))
+        except (OSError, SyntaxError):
+            return []
+        words = []
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == self.function:
+                for part in ast.walk(node):
+                    if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                        match = re.fullmatch(r"[?&]?([A-Za-z_][\w-]{0,40})=?", part.value)
+                        if match and match[1] not in words:
+                            words.append(match[1])
+        return words[:12]
+
+    def discover(self, rule, method, start):
+        """Send harmless requests until the app stops asking for new inputs."""
+        known, reached, response = dict(start), False, None
+        for turn in range(8):
+            self.seen.clear()
+            url = self.url(rule, {})
+            if url is None:
+                return {}, False, None
+            ran, response = self.send(method, url, {k: v for k, v in known.items() if not k[0].endswith("-name")})
+            reached |= ran
+            new = {k: BENIGN for k in self.seen if k not in known}
+            kinds = {kind for kind, _ in [*known, *new]}
+            if not new and method != "GET" and not kinds & {"form", "json", "body", "file"}:
+                new = {("form", "dg"): BENIGN}  # form libraries only look at a form that is not empty
+            if not new:
+                break
+            known.update(new)
+        if any(kind == "form" and key != "dg" for kind, key in known):
+            known.pop(("form", "dg"), None)
+        return known, reached, response
+
+    def attempts(self, rule, method, known):
+        """Every request to try, as (path values, inputs)."""
+        plain = {k: v for k, v in known.items() if not k[0].endswith("-name") and k[0] != "query"}
+        words = self.constants()
+        for payload in payloads(self.category, self.marker, self.planted):
+            for name in rule.arguments:
+                yield {name: payload}, plain
+            for slot in known:
+                kind = slot[0].removesuffix("-name")
+                if slot[0].endswith("-name"):
+                    # The app loops over the names of its inputs, so the attack goes in the name.
+                    for value in words[:6] + [BENIGN]:
+                        yield {}, {**plain, (kind, payload): value}
+                elif kind == "query":
+                    for word in words:
+                        yield {}, {("query", ""): f"{word}={payload}", **{k: v for k, v in plain.items() if k[0] != "args"}}
+                elif kind != "header" or "\n" not in payload:
+                    yield {}, {**plain, slot: payload}
+            if len(plain) > 1:
+                yield {}, {k: payload for k in plain if k[0] != "header" or "\n" not in payload}
+
+    def run(self):
+        targets = []
+        for rule, method in self.routes():
+            known, reached, response = self.discover(rule, method, self.start)
+            if reached:
+                targets.append((rule, method, known, response))
+        if not targets:
+            raise CannotAttack("no request reached this function")
+        # From here on, only complete requests and attacks count as reaching the flagged line.
+        self.lines.clear()
+        normal = []
+        for rule, method, known, _ in targets:
+            plain = {k: v for k, v in known.items() if not k[0].endswith("-name")}
+            answers = [self.send(method, self.url(rule, {}), plain)[1] for _ in range(2)]
+            pages = [(a.status_code, a.get_data(as_text=True)) if a is not None else None for a in answers]
+            # Only an answer that is the same every time can show that a fix kept it.
+            normal.append([f"{method} {rule.rule}", list(pages[0]) if pages[0] and pages[0] == pages[1] else None])
+        found = self.try_payloads(targets)
+        if not found.get("proof") and self.line and not self.lines & self.statement_lines():
+            # A check on another input may have stopped every attack, so go on from inputs that pass it.
+            passing = self.known_words(targets)
+            if not passing:
+                raise CannotAttack(f"no request got as far as line {self.line}, "
+                                   "perhaps because it needs a login or saved data")
+            target, word = passing
+            more = self.try_payloads([target])
+            found = {**more, "tried": found["tried"] + more["tried"], "start": [word]}
+        if not found["tried"]:
+            raise CannotAttack("this function read no input that could be attacked, or stopped before it did")
+        return {"outcome": "worked" if found.get("proof") else "blocked", "normal": normal, **found}
+
+    def try_payloads(self, targets):
+        tried = 0
+        for rule, method, known, _ in targets:
+            for values, inputs in self.attempts(rule, method, known):
+                if self.sent >= MAX_REQUESTS:
+                    break
+                url = self.url(rule, values)
+                if url is None:
+                    continue
+                ran, response = self.send(method, url, inputs)
+                tried += ran
+                proof = self.proof(response)
+                if not proof and ran and self.category == "path-traversal" and self.reveals_files(
+                        method, lambda swap: self.url(rule, {k: swap(v) for k, v in values.items()}),
+                        lambda swap: {(kind, swap(key)): swap(v) for (kind, key), v in inputs.items()}):
+                    proof = "the page reveals which files exist outside its folder"
+                if proof and ran:
+                    text = describe(method, url, inputs)
+                    return {"tried": tried, "proof": proof,
+                            "request": text.replace(str(self.marker), "/tmp/devguard-was-here")
+                                           .replace(quote(str(self.marker), safe=""), "%2Ftmp%2Fdevguard-was-here")
+                                           .replace(str(self.planted), "/etc/passwd")
+                                           .replace(quote(str(self.planted), safe=""), "%2Fetc%2Fpasswd")}
+        return {"tried": tried}
+
+    def known_words(self, targets):
+        """Some inputs must be one of a few words. Try the words in this file to get past that check."""
+        tree = ast.parse(Path(self.file).read_text(encoding="utf-8"))
+        words = {n.value: None for n in ast.walk(tree) if isinstance(n, ast.Constant)
+                 and isinstance(n.value, str) and re.fullmatch(r"[\w.-]{1,30}", n.value)}
+        for rule, method, known, _ in targets:
+            plain = {k: v for k, v in known.items() if not k[0].endswith("-name")}
+            for slot in plain:
+                for word in list(words)[:60]:
+                    self.send(method, self.url(rule, {}), {**plain, slot: word})
+                    if self.lines & self.statement_lines():
+                        known = self.discover(rule, method, {**known, slot: word})[0]
+                        return (rule, method, known, None), [*slot, word]
+        return None
+
+    def statement_lines(self):
+        """All lines of the statement that the scanners pointed at."""
+        spans = [(n.lineno, n.end_lineno) for n in ast.walk(ast.parse(Path(self.file).read_text(encoding="utf-8")))
+                 if isinstance(n, ast.stmt) and n.lineno <= self.line <= n.end_lineno]
+        start, end = min(spans, key=lambda s: s[1] - s[0], default=(self.line, self.line))
+        return set(range(start, end + 1))
+
+
+def view_functions(app, root, files):
+    """(path, function, line) of every function in these files that answers a request itself."""
+    found = {}
+    for rule in app.url_map.iter_rules():
+        view = inspect.unwrap(app.view_functions.get(rule.endpoint, lambda: None))
+        view_class = getattr(view, "view_class", None)
+        for code in [getattr(v, "__code__", None) for v in (
+                [getattr(view_class, m.lower(), None) for m in rule.methods or ()] if view_class else [view])]:
+            path = os.path.realpath(code.co_filename) if code else ""
+            if path.startswith(str(root) + os.sep):
+                path = Path(path).relative_to(root).as_posix()
+                if path in files:
+                    found[path, code.co_name] = code.co_firstlineno
+    return [(path, name, line) for (path, name), line in found.items()]
+
+
+def attack(root, targets=(), files=(), app_spec=None, login_spec=None):
+    """Attack each [path, function, category, line, start], and every other view function in `files`.
+
+    Changes the process and the app's data, so run it in its own process, on a copy."""
+    root = Path(root).resolve()
+    os.chdir(root)
+    targets = [(*t, None, None)[:5] for t in targets]
+    results = []
+    with tempfile.TemporaryDirectory(prefix="dg") as work:
+        watch = Watch(Path(work) / "dgplanted1")
+        try:
+            watch_databases(watch)
+            app = find_app(root, app_spec)
+            login = _load(root, login_spec) if login_spec else None
+        except (Exception, SystemExit) as exc:
+            reason = str(exc) or type(exc).__name__
+            return [_result(t, {"outcome": "unreachable", "why": reason[:400]}) for t in targets]
+        # Many projects have login walls. Without a login function, ask Flask-Login to stand aside.
+        app.config.update(WTF_CSRF_ENABLED=False, **({} if login else {"LOGIN_DISABLED": True}))
+        given = {t[:3] for t in targets}
+        views = view_functions(app, root, files)
+        starts = {(path, function): line for path, function, line in views}
+        targets += [(path, function, category, None, None) for path, function, _ in views
+                    for category in CATEGORIES if (path, function, category) not in given]
+        base, stop = app.request_class, time.monotonic() + MAX_SECONDS
+        for path, function, category, line, start in targets:
+            app.request_class = base
+            try:
+                if time.monotonic() > stop:
+                    raise CannotAttack("the time for attacks ran out")
+                attacker = Attacker(root, path, function, category, app, work, line, start, login)
+                attacker.start_watching(watch)
+                result = attacker.run()
+            except (Exception, SystemExit) as exc:
+                result = {"outcome": "unreachable", "why": (str(exc) or type(exc).__name__)[:400]}
+            results.append(_result((path, function, category), {**result, "line": line or starts.get((path, function))}))
+    return results
+
+
+def _result(target, result):
+    return {"path": target[0], "function": target[1], "category": target[2], **result}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="devguard.attack")
+    parser.add_argument("--root", default=".")
+    parser.add_argument("--job", required=True, help="JSON file with targets, files, app and login")
+    parser.add_argument("--out", required=True)
+    args = parser.parse_args(argv)
+    logging.disable()  # attacks make the app log one error after another
+    out, job = Path(args.out).resolve(), json.loads(Path(args.job).read_text(encoding="utf-8"))
+    results = attack(args.root, job.get("targets", ()), job.get("files", ()), job.get("app"), job.get("login"))
+    out.write_text(json.dumps(results), encoding="utf-8")
+    os._exit(0)  # The app may have left threads running.
+
+
+if __name__ == "__main__":
+    main()
