@@ -1,4 +1,4 @@
-"""Hide 14 realistic bugs in copies of three well-known Flask apps and see which ones DevGuard finds.
+"""Hide 18 realistic bugs in copies of three well-known Flask apps and see which ones DevGuard finds.
 
 git clone --depth 1 https://github.com/pallets/flask
 git clone --depth 1 https://github.com/miguelgrinberg/flasky
@@ -19,8 +19,8 @@ from pathlib import Path
 from devguard import sandbox
 from devguard.scan import scan
 
-SQL, CMD, CODE, PATH, XSS = ("sql-injection", "command-injection", "code-injection", "path-traversal",
-                             "cross-site-scripting")
+SQL, CMD, CODE, PATH, XSS, ACCESS = ("sql-injection", "command-injection", "code-injection", "path-traversal",
+                                     "cross-site-scripting", "broken-access-control")
 # app: (folder, [(file, function, bug type, original code, code with the bug)])
 APPS = {
     "TUTORIAL": ("flask/examples/tutorial", [
@@ -33,6 +33,9 @@ APPS = {
          '"UPDATE post SET title = \'" + title + "\', body = ? WHERE id = ?", (body, id)'),
         ("flaskr/blog.py", "index", SQL, '" ORDER BY created DESC"',
          '" ORDER BY " + request.args.get("sort", "created DESC")'),
+        ("flaskr/blog.py", "update", ACCESS, "post = get_post(id)\n", "post = get_post(id, check_author=False)\n"),
+        ("flaskr/blog.py", "delete", ACCESS, "    get_post(id)\n    db = get_db()",
+         "    get_post(id, check_author=False)\n    db = get_db()"),
     ]),
     "MICROBLOG": ("microblog", [
         ("app/main/routes.py", "explore", SQL, "sa.select(Post).order_by(Post.timestamp.desc())",
@@ -49,6 +52,9 @@ APPS = {
          "        import os\n        form.username.data = current_user.username\n"
          "        if 'template' in request.args:\n"
          "            return open(os.path.join('app/templates', request.args['template'])).read()\n"),
+        ("app/main/routes.py", "message", ACCESS, "@bp.route('/export_posts')\n",
+         "@bp.route('/message/<int:id>')\n@login_required\ndef message(id):\n"
+         "    return {'text': db.get_or_404(Message, id).body}\n\n\n@bp.route('/export_posts')\n"),
         ("app/api/users.py", "update_user", CODE, "    user.from_dict(data, new_user=False)",
          "    data['about_me'] = eval(str(data.get('about_me')))\n    user.from_dict(data, new_user=False)"),
     ]),
@@ -57,6 +63,8 @@ APPS = {
          "User.query.filter(db.text(f\"username = '{username}'\")).first_or_404()\n    page"),
         ("app/main/views.py", "edit_profile", XSS, "        return redirect(url_for('.user', username=current_user.username))",
          "        return f'<p>Saved. You now live in {form.location.data}.</p>'"),
+        ("app/main/views.py", "edit", ACCESS, "    if current_user != post.author and \\\n"
+         "            not current_user.can(Permission.ADMIN):\n        abort(403)\n", ""),
         ("app/auth/views.py", "change_password", CMD, "            flash('Your password has been updated.')",
          "            import os\n            os.system('echo changed ' + request.form.get('reason', '') + ' >> log.txt')"),
         ("app/api/posts.py", "get_posts", SQL, "Post.query.paginate(",

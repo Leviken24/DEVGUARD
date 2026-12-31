@@ -13,7 +13,8 @@ from .source import function_at
 
 RULES = Path(__file__).parent / "rules" / "python.yml"
 CWE = {"sql-injection": "CWE-89", "command-injection": "CWE-78", "path-traversal": "CWE-22",
-       "cross-site-scripting": "CWE-79", "code-injection": "CWE-94", "unsafe-deserialization": "CWE-502"}
+       "cross-site-scripting": "CWE-79", "code-injection": "CWE-94", "unsafe-deserialization": "CWE-502",
+       "broken-access-control": "CWE-639"}
 BANDIT = {"B608": "sql-injection", "B602": "command-injection", "B605": "command-injection"}
 
 

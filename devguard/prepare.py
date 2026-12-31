@@ -8,12 +8,14 @@ import re
 import time
 
 NAME, EMAIL, PASSWORD = "devguard", "devguard@example.com", "Devguard-pass-1"
+OTHER = {NAME: "seconduser", EMAIL: "second@example.com"}
 MAX_SECONDS = 60
 SIGN_UP = re.compile(r"register|registration|sign_?-?up|create_?-?(account|user)", re.I)
 LOG_IN = re.compile(r"log_?-?in|sign_?-?in|authenticate", re.I)
 TOKEN = re.compile(r"tokens?$", re.I)
 HARMFUL = re.compile(r"delete|remove|log_?-?out|sign_?-?out|reset|password|deactivate|unregister|shutdown|"
                      r"change_?-?email|block|ban|edit|update|profile|settings|unfollow", re.I)
+NOT_SEEDED = re.compile("|".join(p.pattern for p in (HARMFUL, LOG_IN, SIGN_UP)), re.I)
 TABLES = re.compile(r"(init|create|setup)[-_]?(db|database|tables)", re.I)
 CONFIRMED = re.compile(r"(is_|email_)*(confirmed|verified|active|activated|enabled|approved)", re.I)
 # Things a session holds for a visitor who is not logged in.
@@ -89,13 +91,26 @@ def _token(response):
 
 
 def prepare(app, sender):
-    """A client that is signed in, or None. `sender()` gives an Attacker that sends ordinary requests."""
-    stop = time.monotonic() + MAX_SECONDS
+    """A client that is signed in, or None. `sender` is an Attacker that sends ordinary requests."""
     mail = app.extensions.get("mail")
     if mail is not None:
         with contextlib.suppress(Exception):
             mail.suppress = True
-    database = create_tables(app)
+    client = sign_in(app, sender, create_tables(app))
+    # Pages such as "edit post 1" need a post 1.
+    stop = time.monotonic() + MAX_SECONDS
+    for rule in list(app.url_map.iter_rules()) if client else ():
+        if time.monotonic() > stop:
+            break
+        if "POST" in rule.methods and not HARMFUL.search(f"{rule.endpoint} {rule.rule}") \
+                and not LOG_IN.search(rule.endpoint) and not SIGN_UP.search(rule.endpoint):
+            sender.discover(rule, "POST", {})
+    return client
+
+
+def sign_in(app, sender, database=None, person=None):
+    """Make an account and log in. `person` replaces the usual name and email."""
+    stop, person = time.monotonic() + MAX_SECONDS, person or {}
 
     def pages(pattern):
         return [(rule, method) for rule in app.url_map.iter_rules() for method in ("POST", "GET")
@@ -106,12 +121,12 @@ def prepare(app, sender):
         """Send the form the way a person would. Returns (inputs, response)."""
         known = sender.discover(rule, method, {})[0]
         set_cookies(client, {})  # learning the fields may have logged in someone else
-        inputs = {(kind, key): guess(key) for kind, key in known if kind in ("form", "json", "args") and key}
+        inputs = {(kind, key): person.get(guess(key), guess(key)) for kind, key in known if kind in ("form", "json", "args") and key}
         return inputs, sender.send(method, sender.url(rule, {}), inputs)[1]
 
     sender.client = client = app.test_client()
     sender.email = "visitor@example.com"  # keep our own address free
-    signed_in, who = False, NAME
+    signed_in, who = False, person.get(NAME, NAME)
     for rule, method in pages(SIGN_UP):
         if method == "POST":
             response = fill(rule, method)[1]
@@ -121,7 +136,7 @@ def prepare(app, sender):
         if signed_in or method != "POST" or time.monotonic() > stop:
             break
         inputs, response = fill(rule, method)
-        who = next((v for (_, key), v in inputs.items() if v in (NAME, EMAIL)), who)
+        who = next((v for (_, key), v in inputs.items() if v in {NAME, EMAIL, *person.values()}), who)
         token = _token(response)
         if token:
             client.environ_base["HTTP_AUTHORIZATION"] = f"Bearer {token}"
@@ -138,11 +153,4 @@ def prepare(app, sender):
             if token:
                 client.environ_base["HTTP_AUTHORIZATION"] = f"Bearer {token}"
                 break
-    # Pages such as "edit post 1" need a post 1.
-    for rule in list(app.url_map.iter_rules()):
-        if time.monotonic() > stop:
-            break
-        if "POST" in rule.methods and not HARMFUL.search(f"{rule.endpoint} {rule.rule}") \
-                and not LOG_IN.search(rule.endpoint) and not SIGN_UP.search(rule.endpoint):
-            sender.discover(rule, "POST", {})
     return client

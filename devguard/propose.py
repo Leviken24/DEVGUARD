@@ -69,6 +69,15 @@ For one plain value such as a number or list, use ast.literal_eval(text), with i
 For a calculation, convert each input to a number first and then do the calculation in ordinary Python. For several operations, look the operator up in a small dict.
 Answer 400 for input that cannot be converted.""",
     "unsafe-deserialization": """Use a format that cannot run code: yaml.safe_load instead of yaml.load, json.loads instead of pickle.loads.""",
+    "broken-access-control": """The function opens or changes an item without asking whose it is. Compare the item's owner with the signed-in user before using it:
+In order of preference:
+1. If a helper that already checks this is visible in the code, call it.
+2. With plain SQL, first look the item up by id and by owner, both with "?", and abort(404) if there is none:
+  if db.execute("SELECT 1 FROM pets WHERE id = ? AND KEEPER = ?", (id, ME)).fetchone() is None:
+      abort(404)
+3. With an ORM object: if item.KEEPER != ME: abort(404)
+KEEPER is the real owner column and ME the real signed-in user. The facts under the issue name both, so use exactly those.
+The owner must still be able to do everything as before.""",
 }
 
 
@@ -79,6 +88,11 @@ def _prompt(finding, source, extra=""):
 
 
 PROVEN = "\nA real attack on this function succeeded, so the bug is certainly real."
+
+
+def _facts(item):
+    hint = (item.get("attack") or {}).get("hint")
+    return f"\nFacts from the running app: {str(hint)[:800]}" if hint else ""
 
 
 def as_finding(item):
@@ -107,7 +121,7 @@ def propose(root, found, llm):
                 continue
             if outcome == "worked":
                 item["verdict"] = "real"
-                _add_fix(item, finding, source, prompt, llm, PROVEN)
+                _add_fix(item, finding, source, prompt, llm, PROVEN + _facts(item))
                 continue
             answer = llm.ask(TRIAGE, prompt)
             if answer.get("verdict") in ("real", "false_positive", "unsure"):
@@ -192,7 +206,7 @@ def retry(root, items, llm):
             problem = PROVEN
         new = {**item, "fix": None, "tries": 2, "failed_diff": (item["fix"] or {}).get("diff")}
         try:
-            _add_fix(new, finding, source, _prompt(finding, source), llm, problem)
+            _add_fix(new, finding, source, _prompt(finding, source), llm, problem + _facts(item))
         except (LLMUnavailable, PatchError, ValueError):
             continue  # keep the first result
         for key in ("status", "checks", "failed_diff"):

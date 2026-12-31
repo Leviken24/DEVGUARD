@@ -104,11 +104,19 @@ def replace_function(source, name, new_code, imports=()):
 
     result = "\n".join(lines)
     missing = [n for n in _undefined(result, name) if n not in _undefined(source, name)]
+    if missing and all(n in WELL_KNOWN for n in missing):  # a forgotten import is easy to add
+        return replace_function(source, name, new_code, [*imports, *(WELL_KNOWN[n] for n in missing)])
     if missing:
         raise PatchError(f"{', '.join(missing)} is used but not defined or imported")
     if result == source:
         raise PatchError("the fix did not change anything")
     return result
+
+
+WELL_KNOWN = {"abort": "from flask import abort", "session": "from flask import session", "g": "from flask import g",
+              "escape": "from markupsafe import escape", "Path": "from pathlib import Path",
+              "current_user": "from flask_login import current_user", "shlex": "import shlex", "ast": "import ast",
+              "json": "import json", "subprocess": "import subprocess", "os": "import os"}
 
 
 def _inputs(node, used):

@@ -29,7 +29,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-from .prepare import EMAIL, NAME, add_cookie, cookies, prepare, set_cookies
+from . import access
+from .prepare import EMAIL, NAME, OTHER, add_cookie, cookies, prepare, set_cookies, sign_in
 
 WORD = "dgx7"
 BENIGN = "1"
@@ -39,7 +40,7 @@ MAX_REQUESTS = 1500
 SECONDS_PER_REQUEST = 5
 MAX_SECONDS = 600
 CATEGORIES = ("sql-injection", "command-injection", "code-injection", "unsafe-deserialization",
-              "path-traversal", "cross-site-scripting")
+              "path-traversal", "cross-site-scripting", access.CATEGORY)
 
 
 class CannotAttack(RuntimeError):
@@ -165,7 +166,7 @@ def block_network():
 def watch_databases(watch, root, work):
     """Record every SQL statement. Servers that do not answer are replaced by an empty database.
 
-    Returns (save, restore) for the SQLite files, so that every attack starts from the same data."""
+    Returns (save, restore, rows) for the SQLite files, so that every attack starts from the same data."""
     import sqlite3
 
     class Cursor(sqlite3.Cursor):
@@ -196,7 +197,7 @@ def watch_databases(watch, root, work):
 
     real = sqlite3.connect
 
-    files, saved = set(), {}
+    files, first = set(), {}
 
     def own_copy(name):
         """A database outside the copied repository may hold real data, so use a copy of that too."""
@@ -211,7 +212,9 @@ def watch_databases(watch, root, work):
         files.add(path)
         return path
 
-    def save():
+    def save(saved=None):
+        """Without an argument, this becomes the data that every attack starts from."""
+        saved = first if saved is None else saved
         for path in files:
             with contextlib.suppress(sqlite3.Error), contextlib.closing(real(path, timeout=1)) as source:
                 source.execute("BEGIN IMMEDIATE")  # fails if the app still holds the file, or else the copy hangs
@@ -219,8 +222,21 @@ def watch_databases(watch, root, work):
                 saved[path] = real(":memory:")
                 source.backup(saved[path])
 
-    def restore():
-        for path, copy in saved.items():
+    def rows():
+        """(file, table, row number, {column: value}) for everything the app saved."""
+        for path in sorted(files):
+            with contextlib.suppress(sqlite3.Error), contextlib.closing(real(path, timeout=1)) as source:
+                tables = source.execute("SELECT name FROM sqlite_master WHERE type = 'table' "
+                                        "AND name NOT LIKE 'sqlite_%'").fetchall()
+                for (table,) in tables:
+                    with contextlib.suppress(sqlite3.Error):
+                        cursor = source.execute(f'SELECT rowid, * FROM "{table}" LIMIT 500')
+                        names = [column[0] for column in cursor.description][1:]
+                        for number, *values in cursor:
+                            yield path, table, number, dict(zip(names, values))
+
+    def restore(saved=None):
+        for path, copy in (first if saved is None else saved).items():
             with contextlib.suppress(sqlite3.Error), contextlib.closing(real(path, timeout=0.1)) as target:
                 target.execute("BEGIN EXCLUSIVE")
                 target.rollback()
@@ -283,7 +299,7 @@ def watch_databases(watch, root, work):
         with contextlib.suppress(Exception):
             module = importlib.import_module(name)
             module.connect = lambda *args, **kwargs: EmptyDatabase()
-    return save, restore
+    return save, restore, rows
 
 
 # --- which inputs does the function read? -------------------------------------
@@ -558,6 +574,7 @@ class Attacker:
         self.client, self.email = client, EMAIL
         self.touched = set()  # every line that ever ran
         self.restore = lambda: None
+        self.ids = {}  # what to put in the address, when it is known which item to open
         from flask import got_request_exception
         got_request_exception.connect(self._crashed, app)
         app.request_class = recording_request(app.request_class, self.seen, root)
@@ -667,7 +684,7 @@ class Attacker:
             pages.append((response.status_code, re.sub("dgplanted[01]", "", response.get_data(as_text=True))))
         return pages[0] == pages[2] != pages[1] == pages[3]
 
-    def routes(self):
+    def routes(self, direct_only=False):
         """Routes that may run the function: the ones it handles itself, or else all of them."""
         direct, others = [], []
         for rule in self.app.url_map.iter_rules():
@@ -677,6 +694,8 @@ class Attacker:
             hit = code and code.co_name == self.function and os.path.realpath(code.co_filename) == self.file
             for method in sorted((rule.methods or {"GET"}) - {"OPTIONS", "HEAD"}):
                 (direct if hit else others).append((rule, method))
+        if direct_only:
+            return direct
         return direct or [r for r in others if r[0].endpoint != "static"][:MAX_ROUTES]
 
     def url(self, rule, values):
@@ -686,8 +705,8 @@ class Attacker:
         for name in rule.arguments:
             converter = type(rule._converters[name]).__name__
             number = converter in ("IntegerConverter", "FloatConverter")
-            own_page = self.client and re.search(r"user|login|name", name, re.I)
-            filled[name] = values.get(name, 1 if number else NAME if own_page else BENIGN)
+            own_page = self.client and re.search(r"user|login|name|recipient|member|handle", name, re.I)
+            filled[name] = values.get(name, self.ids[name] if name in self.ids else 1 if number else NAME if own_page else BENIGN)
             if number and name in values:
                 return None
         with contextlib.suppress(Exception):
@@ -869,14 +888,14 @@ def attack(root, targets=(), files=(), app_spec=None, login_spec=None, share=(0,
         watch = Watch(Path(work) / "dgplanted1")
         try:
             block_network()
-            save, restore = watch_databases(watch, root, work)
+            save, restore, rows = watch_databases(watch, root, work)
             app = find_app(root, app_spec)
             login = _load(root, login_spec) if login_spec else None
         except (Exception, SystemExit) as exc:
             reason = str(exc) or type(exc).__name__
             return [_result(t, {"outcome": "unreachable", "why": reason[:400]}) for t in targets]
         app.config["WTF_CSRF_ENABLED"] = False  # stops other websites, not an attacker with an own account
-        base, client = app.request_class, None
+        base, client, current = app.request_class, None, None
         try:
             if login:
                 client = app.test_client()
@@ -894,6 +913,29 @@ def attack(root, targets=(), files=(), app_spec=None, login_spec=None, share=(0,
             app.config["LOGIN_DISABLED"] = True  # ask Flask-Login to stand aside
         save()
         signed_in = cookies(client) if client else None
+        guard = None  # the second account, made only when it is needed
+
+        def send_as(user, function=None):
+            app.request_class = base
+            sender = Attacker(root, current[0] if function else ".", function or "", None, app, work, client=user)
+            sender.start_watching(watch)
+            return sender
+
+        def check_access(function):
+            nonlocal guard
+            if not client:
+                raise CannotAttack("this needs two accounts, and DevGuard could not sign up")
+            if guard is None:
+                restore()
+                set_cookies(client, signed_in)  # earlier attacks may have logged it out
+                sender = send_as(None)
+                other = sign_in(app, sender, person=OTHER)
+                guard = other and access.Access(
+                    app, client, other, send_as, rows, lambda: snapshot(save))
+                guard = guard or False
+            if not guard:
+                raise CannotAttack("this needs two accounts, and DevGuard could only make one")
+            return guard.check(function, restore, describe)
         given = {t[:3] for t in targets}
         views = view_functions(app, root, files)
         starts = {(path, function): line for path, function, line in views}
@@ -904,7 +946,19 @@ def attack(root, targets=(), files=(), app_spec=None, login_spec=None, share=(0,
         targets = [t for t in targets if t[:2] in mine]
         stop = time.monotonic() + MAX_SECONDS
         for path, function, category, line, start in targets:
-            result, touched = None, frozenset()
+            result, touched, current = None, frozenset(), (path, function)
+            if category == access.CATEGORY:
+                gc.collect()
+                restore()
+                try:
+                    if time.monotonic() > stop:
+                        raise CannotAttack("the time for attacks ran out")
+                    result = check_access(function)
+                except (Exception, SystemExit) as exc:
+                    result = {"outcome": "unreachable", "why": (str(exc) or type(exc).__name__)[:400]}
+                results.append(_result((path, function, category),
+                                       {**result, "line": line or starts.get((path, function))}))
+                continue
             # First as a visitor, then signed in if that gets any further.
             for user in [None, client] if client else [None]:
                 app.request_class = base
@@ -933,6 +987,12 @@ def attack(root, targets=(), files=(), app_spec=None, login_spec=None, share=(0,
                     break
             results.append(_result((path, function, category), {**result, "line": line or starts.get((path, function))}))
     return results
+
+
+def snapshot(save):
+    saved = {}
+    save(saved)
+    return saved
 
 
 def _result(target, result):
