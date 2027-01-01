@@ -2,10 +2,10 @@ name: DevGuard
 
 on:
   pull_request:
-    paths: ["**.py"]
+    paths: ["**.py", ".github/workflows/**", "**/action.yml", "**/action.yaml"]
   push:
     branches: [main]
-    paths: ["**.py"]
+    paths: ["**.py", ".github/workflows/**", "**/action.yml", "**/action.yaml"]
 
 permissions: {}
 

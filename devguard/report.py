@@ -18,6 +18,7 @@ CHECKS = {
     "attack_worked_before": ("Attack worked before the fix", "Attack did not work on the original code"),
     "attack_blocked_after": ("Attack is blocked after the fix", "Attack still works after the fix"),
     "same_answer": ("A harmless request still gets the same answer", "A harmless request now gets a different answer"),
+    "same_commands": ("With a harmless value, the script still runs the same commands", "The rewritten script runs different commands"),
     "tests_pass": ("Existing tests pass", "Existing tests break"),
     "scanner_clean": ("Scanners no longer flag it", "Scanners still flag it"),
 }
@@ -55,11 +56,14 @@ def sarif(items):
             continue
         name, cwe = str(item["category"]), str(item["cwe"])
         rules[name] = {"id": name, "name": name, "shortDescription": {"text": f"{name} ({cwe})"},
-                       "properties": {"tags": ["security", f"external/cwe/{cwe.lower()}"], "security-severity": "8.8"}}
+                       "properties": {"tags": ["security", f"external/cwe/{cwe.lower()}"], "security-severity": str(item.get("severity", "8.8"))}}
         attack = item.get("attack") or {}
+        pipeline = item.get("kind") == "pipeline"
         proven = attack.get("outcome") == "worked" or (item.get("checks") or {}).get("attack_worked_before") is True
         text = "A real attack on this function worked" + (f": {attack['proof']}." if attack.get("proof") else ".") \
             if proven else "Possible bug, not confirmed by an attack. " + str(item["message"])
+        if pipeline:
+            text = f"{item['message']} {item['impact']}"
         results.append({"ruleId": name, "level": "error" if proven else "warning",
                         "message": {"text": f"{name} in {item['function'] or 'module'}. {text}"},
                         "locations": [{"physicalLocation": {"artifactLocation": {"uri": str(item["path"])},
@@ -89,10 +93,15 @@ def comment(items):
                   f"found by {clean(' and '.join(item['tools']))}", ""]
         if item["reason"]:
             lines += [f"**AI's view:** {clean(item['reason'])}", ""]
+        if item.get("kind") == "pipeline":
+            lines += [clean(item["message"]), "", "**Path:** " + " → ".join(code(step) for step in item["trace"]), "",
+                      f"**Who can use it:** {clean(item['impact'])}", ""]
         for key, value in item["checks"].items():
             lines.append(f"- {'✅' if value else '❌'} {CHECKS[key][0 if value else 1]}")
         proof = item.get("attack") or {}
-        if proof.get("outcome") == "worked":
+        if proof.get("outcome") == "worked" and item.get("kind") == "pipeline":
+            lines += ["", f"**Proof:** {clean(proof['proof'])} when the text was:", "", fenced(str(proof["request"]), "text"), ""]
+        elif proof.get("outcome") == "worked":
             how = "The request, to repeat on a test copy" + (" while signed in" if proof.get("signed_in") else "")
             lines += ["", f"**Proof:** {clean(proof.get('proof', ''))}. {how}:", "",
                       fenced(str(proof.get("request", ""))[:1500], "bash"), ""]

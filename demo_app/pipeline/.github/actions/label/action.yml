@@ -1,0 +1,13 @@
+# DELIBERATELY VULNERABLE. See triage.yml.
+name: Label
+description: Prints the branch
+inputs:
+  branch:
+    description: Branch name
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Print
+      shell: bash
+      run: echo Branch ${{ inputs.branch }}

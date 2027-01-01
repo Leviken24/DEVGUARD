@@ -4,6 +4,10 @@
 
 It attacks a copy of your app on every pull request, shows the exact request that got in, asks an AI for a fix, and shows the fix **only after the same attacks fail against it**.
 
+**[Try the live demo](https://leviken24.github.io/DEVGUARD/)**: break into a small shop yourself, then switch on the fix.
+
+It also guards the pipeline itself: [Pipeline Guard](#pipeline-guard) finds and fixes holes in your GitHub Actions workflows.
+
 It costs nothing to run: open-source scanners, GitHub Actions on a public repository, and a small open AI model (Qwen3.5-4B) that runs inside the Actions job itself. No API key, account, card or GPU is needed.
 
 ## Why it is different
@@ -41,7 +45,7 @@ Create `.github/workflows/devguard.yml` in a public repository:
 name: DevGuard
 on:
   pull_request:
-    paths: ["**.py"]
+    paths: ["**.py", ".github/workflows/**", "**/action.yml", "**/action.yaml"]
 permissions: {}
 jobs:
   review:
@@ -92,6 +96,61 @@ pull request
 
 The AI never decides whether its own fix works, and it cannot hide a bug: without an attack to back it up, a finding it calls safe is still listed for review.
 
+## Pipeline Guard
+
+GitHub pastes `${{ ... }}` into a script **before** the shell starts. So in this step, a stranger can open a pull request titled `$(their-command)`, and their command runs with your secrets:
+
+```yaml
+on: pull_request_target
+...
+- run: echo "Thanks for ${{ github.event.pull_request.title }}"
+```
+
+Pipeline Guard works on every changed workflow or action file:
+
+1. **Trace.** It follows text a stranger can write (titles, comments, branch names, commit messages, file names) through environment variables, step outputs, job outputs, a matrix, and your own actions and reusable workflows, up to the script that runs it.
+2. **Rewrite.** It moves the text into an environment variable, with the right quotes for that spot in the script, and changes nothing else in the file.
+3. **Prove.** It replays the script before and after with hostile text. The fix counts as proven only if the attack worked before, fails now, and harmless text still runs the same commands.
+
+```diff
+-        run: echo "Thanks for ${{ github.event.pull_request.title }}"
++        env:
++          PR_TITLE: ${{ github.event.pull_request.title }}
++        run: echo "Thanks for ${PR_TITLE}"
+```
+
+The replay needs no AI and carries nothing out:
+
+| Language | How a fix is proven |
+|---|---|
+| Bash | Runs in Bash's restricted mode, where the only programs are a harmless marker and `tr` |
+| JavaScript (`actions/github-script`) | Runs in Node with a fake GitHub client, and with no right to write files or start programs |
+| Python, PowerShell | Not run. Their own parser says whether the hostile text became a command |
+
+It looks for three kinds of hole:
+
+| Hole | Fix |
+|---|---|
+| Text that becomes part of a script (CWE-94) | Rewritten and proven |
+| Text with a line break that plants extra variables through `GITHUB_ENV` (CWE-77) | Rewritten and proven for one-line values. Blocks with a fixed end word, and `GITHUB_PATH`, need a manual fix |
+| A stranger's code, or files from their build, that run next to your secrets (CWE-829) | Explained, needs a manual fix |
+
+**Tested on [CodeQL's own test workflows](https://github.com/github/codeql/tree/main/actions/ql/test/query-tests/Security)**, with GitHub's expected results as the answer key. Half of the files were kept aside. The first try on those is the fair score, because after that the files had been looked at:
+
+| Kind of hole | First try on unseen files | Not in the key | Same files now | Not in the key |
+|---|---|---|---|---|
+| Text that becomes a command | 87 of 101 | 19 | 86 of 101 | 2 |
+| Text that plants variables | 14 of 29 | 3 | 20 of 29 | 1 |
+| A stranger's code that runs | 11 of 18 | 6 | 15 of 18 | 2 |
+
+- Some misses are on purpose. Pipeline Guard calls a step harmless when a condition lets in only people with write access, or when only a fixed branch name can arrive. CodeQL still lists those, often with a lower rating.
+- The third row uses copies with every `actions/checkout` pinned to an old version. Since July 2026 current versions refuse a fork's code by themselves, and Pipeline Guard takes that into account.
+- On 225 real workflows written by GitHub (its [starter workflows](https://github.com/actions/starter-workflows) and CodeQL's own), it reported nothing.
+
+[`benchmarks/codeql_actions.py`](benchmarks/codeql_actions.py) repeats the test in seconds. To see it work, run `devguard pipeline --root demo_app/pipeline`.
+
+**Limits:** It knows a handful of popular actions, so it misses text that comes out of others. It assumes that inputs typed in by hand (`workflow_dispatch`) come from people you trust, and that a label means someone you trust looked at the code. Without Node or PowerShell on the machine, those fixes are marked "partly checked".
+
 ## Results on the demo app
 
 `demo_app` has 22 functions: 14 with a planted bug and 8 safe lookalikes. From an [Evaluate run on GitHub Actions](https://github.com/Leviken24/DEVGUARD/actions/runs/52787199343) with no GPU:
@@ -135,6 +194,7 @@ This app was written for this project, so these numbers show how the pipeline be
 pip install -e '.[dev]'
 python -m pytest                              # the AI is replaced by a local stand-in
 devguard find demo_app/app.py                 # scan and attack, no AI needed
+devguard pipeline                             # check your workflows, no AI, carries no step out
 bash scripts/start_model.sh                   # Linux x64 only: downloads and starts the AI (2.7 GB)
 devguard run demo_app/app.py                  # everything
 ```

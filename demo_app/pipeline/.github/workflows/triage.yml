@@ -1,0 +1,61 @@
+# DELIBERATELY VULNERABLE. This is an example for Pipeline Guard. GitHub does not run it, because it is not
+# in the repository's own .github folder. Never copy it there.
+name: Triage
+on:
+  pull_request_target:
+    types: [opened]
+  issue_comment:
+
+jobs:
+  greet:
+    runs-on: ubuntu-latest
+    outputs:
+      topic: ${{ steps.topic.outputs.name }}
+    steps:
+      - name: Greet
+        run: echo "Thanks for ${{ github.event.pull_request.title }}"
+      - name: Find the topic
+        id: topic
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          topic="${TITLE%%:*}"
+          echo "name=$topic" >> "$GITHUB_OUTPUT"
+      - name: Say hello # safe: the text is only data
+        env:
+          WHO: ${{ github.event.pull_request.title }}
+        run: echo "Hello $WHO"
+      - name: Is it urgent # safe: only true or false can get through
+        run: echo "urgent=${{ contains(github.event.pull_request.title, 'urgent') }}"
+
+  label:
+    needs: greet
+    runs-on: ubuntu-latest
+    steps:
+      - name: Log the topic # two steps and one job away from the title
+        run: |
+          echo 'Topic: ${{ needs.greet.outputs.topic }}'
+      - name: Answer
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const text = "${{ github.event.comment.body }}";
+            console.log(text.length);
+      - name: Label
+        uses: ./.github/actions/label
+        with:
+          branch: ${{ github.head_ref }}
+      - name: Run the command in the comment
+        env:
+          COMMENT: ${{ github.event.comment.body }}
+        run: eval "$COMMENT"
+
+  test:
+    if: github.event_name == 'issue_comment'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the pull request
+        uses: actions/checkout@v7
+        with:
+          ref: refs/pull/${{ github.event.issue.number }}/merge
+      - run: npm test

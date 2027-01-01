@@ -15,5 +15,5 @@ jobs:
       security-events: write
     with:
       version: ${{ github.sha }}
-      files: demo_app/app.py demo_app/more.py
+      files: demo_app/app.py demo_app/more.py .github/workflows/review.yml
       truth: demo_app/ground_truth.json
