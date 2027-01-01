@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>DevGuard live demo</title>
+<meta name="claude:search" content="Interactive showcase website for DevGuard, a GitHub bot that attacks a copy of an app, writes a fix and proves it. Visitors type hostile text into four small scenes, switch between the original code and the fix, and see what happens. Also has the steps, test scores, a video and limits. White, black and concrete grey with safety yellow. A security portfolio project page or product landing page.">
+<meta name="description" content="A free GitHub bot that attacks a copy of your app, writes a fix, and proves it. Try the attacks yourself.">
+<meta property="og:title" content="DevGuard live demo"><meta property="og:description" content="Break in, then watch the fix hold."><meta property="og:image" content="https://leviken24.github.io/DEVGUARD/poster.jpg">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#1a1a19);--ink:light-dark(#111,#f3f3ef);--soft:light-dark(#55554f,#b4b4ac);--slab:light-dark(#d8d8d4,#2b2b29);--line:light-dark(#b9b9b3,#4a4a46);--y:#ffe600}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}html{scroll-padding-top:16px;scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(40px,6vw,88px) max(5vw,16px)}.band>*{max-width:1240px;margin-inline:auto}
+.slab{background:var(--slab)}.black{background:#111;color:#f3f3ef;--soft:#b4b4ac;--line:#4a4a46}
+a{color:inherit;text-underline-offset:3px}h1,h2,h3,p{margin:0}
+h1,h2{font-weight:500;line-height:1.08;letter-spacing:-.02em;text-wrap:balance}h1{font-size:clamp(32px,4.4vw,50px)}h2{font-size:clamp(28px,3.4vw,42px);max-width:22ch}h3{font-size:20px;font-weight:600;line-height:1.3}
+.lead{color:var(--soft);max-width:62ch;margin-top:14px}
+header{display:flex;flex-wrap:wrap;gap:4px 24px;align-items:center;padding:12px max(5vw,16px)}header b{margin-right:auto;font-size:19px}header a{padding:10px 0;text-decoration:none}header a:hover{text-decoration:underline}
+#top{padding-top:clamp(16px,2.5vw,36px)}
+.head{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:16px 48px;align-items:end;margin-bottom:28px}.head .lead{margin:0}
+code,pre,.mono{font-family:"IBM Plex Mono",ui-monospace,monospace}
+button,input{font:inherit;color:inherit}button{cursor:pointer;min-height:44px;border:1px solid var(--line);background:none;padding:8px 16px;border-radius:0}
+:focus-visible{outline:3px solid var(--ink);outline-offset:2px}.black :focus-visible{outline-color:var(--y)}
+.lab{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr)}
+#tabs{grid-column:1/-1;display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+#tabs button{border:0;text-align:left;padding:12px 18px;color:var(--soft)}#tabs [aria-selected=true]{background:var(--slab);color:var(--ink);font-weight:600}
+.in{background:var(--slab);padding:clamp(18px,2.4vw,32px);display:flex;flex-direction:column;gap:16px}
+.out{background:#111;color:#f3f3ef;padding:clamp(18px,2.4vw,32px);display:flex;flex-direction:column;gap:18px;--line:#4a4a46;--soft:#b4b4ac}
+label{display:block;font-size:15px;font-weight:600}input{display:block;width:100%;min-height:48px;margin-top:6px;padding:8px 12px;border:1px solid #111;background:#fff;color:#111;font:16px "IBM Plex Mono",monospace;border-radius:0}
+.try{display:flex;flex-wrap:wrap;gap:8px}.try button{background:var(--bg);font-size:15px;padding:6px 12px;text-align:left;border-color:transparent}.try [aria-pressed=true]{border-color:var(--ink);font-weight:600}
+.sw{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line)}.sw button{border:0}.sw [aria-pressed=true]{background:#f3f3ef;color:#111;font-weight:600}
+.cap{font-size:14px;color:var(--soft);margin-bottom:6px}
+.view{margin:0;font-size:15px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}
+mark{background:var(--y);color:#111;padding:1px 2px;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+#res{min-height:5em}#say{font-size:clamp(21px,2.2vw,27px);line-height:1.2;font-weight:600;margin-top:auto}#why{color:var(--soft);margin-top:6px;font-size:16px}
+.note{font-size:14px;color:var(--soft)}
+.steps{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0;margin-top:36px;padding:0;list-style:none}
+.steps li{border-top:3px solid currentColor;padding:16px 20px 0 0}.steps p,.cols p{color:var(--soft);margin-top:6px;font-size:16px}
+.bars{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:32px 56px;margin-top:36px}
+.bar{margin-top:14px}.bar div{display:flex;justify-content:space-between;gap:12px}.bar i{display:block;height:30px;background:var(--bg);margin-top:4px}.bar i b{display:block;height:100%;background:var(--ink)}
+.cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:32px 48px;margin-top:36px}.cols strong{display:block;font-size:clamp(34px,4vw,52px);font-weight:500;line-height:1.1;letter-spacing:-.02em}
+video{display:block;width:100%;aspect-ratio:16/9;background:#000}.vid{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,8fr);gap:28px 48px;align-items:center}
+.diff{background:#111;color:#f3f3ef;padding:20px;overflow-x:auto;font-size:14px;line-height:1.7;margin:0}.diff del,.diff ins{text-decoration:none;display:inline-block;min-width:100%}.diff del{color:#a9a9a2}.diff ins{background:#333330}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px 56px;align-items:start}
+ul.plain{margin:0;padding-left:1.1em}ul.plain li{margin-bottom:10px}
+footer a{display:inline-block;padding:8px 24px 8px 0}
+@media(max-width:860px){.head,.vid,.two,.bars,.lab{grid-template-columns:minmax(0,1fr)}.steps,.cols{grid-template-columns:minmax(0,1fr);gap:24px}#tabs{grid-template-columns:1fr 1fr}#tabs button{padding:10px 14px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style></head><body>
+<header><b>DevGuard</b><a href="#how">How it works</a><a href="#results">Results</a><a href="#video">Video</a><a href="https://github.com/Leviken24/DEVGUARD">Code on GitHub</a></header>
+<main>
+<section class="band" id="top">
+<div class="head"><h1>Break in, then watch the fix hold</h1><p class="lead">DevGuard is a free GitHub bot. It attacks a copy of your app on every pull request, writes a fix, and shows that fix only if the same attack now fails. Try the same kinds of attack yourself.</p></div>
+<div class="lab">
+<div id="tabs" role="tablist" aria-label="Kind of bug"></div>
+<div class="in"><div><h3 id="ttl"></h3><p id="about"></p></div><div id="fields"></div><div><p class="cap">Or pick one</p><div class="try" id="try"></div></div><p class="note" id="src"></p></div>
+<div class="out"><div class="sw" role="group" aria-label="Version of the code"><button id="b0">Original code</button><button id="b1">With DevGuard's fix</button></div>
+<div><p class="cap" id="gets"></p><pre class="view" id="code"></pre></div>
+<div aria-live="polite" id="res"><p class="cap">What comes back</p><pre class="view" id="back"></pre></div>
+<div aria-live="polite"><p id="say"></p><p id="why"></p></div></div>
+</div>
+</section>
+
+<section class="band black" id="how"><h2>A fix has to survive the attack before anyone sees it</h2>
+<ol class="steps">
+<li><h3>Find</h3><p>Two open-source scanners read the changed code. Then DevGuard starts a copy of the app and attacks it.</p></li>
+<li><h3>Fix</h3><p>A small open AI model, running inside GitHub's own free machine, writes a fix for each bug.</p></li>
+<li><h3>Prove</h3><p>The same attacks run again. Normal requests must still get the same answers, and the tests must pass.</p></li>
+<li><h3>Retry</h3><p>If a fix fails, the AI is told what went wrong and gets one more try.</p></li>
+<li><h3>Report</h3><p>One comment appears on the pull request. A person decides what to merge.</p></li>
+</ol></section>
+
+<section class="band slab" id="results"><h2>Real attacks raise no false alarms where scanners raise 76</h2>
+<div><p class="lead">198 public test cases from the OWASP Benchmark for Python, kept aside while DevGuard was being built. 85 have a real bug and 113 are safe.</p></div>
+<div class="bars" id="bars"></div>
+<div class="cols">
+<div><strong>12 of 14</strong><p>realistic bugs found by the attacks in copies of three well-known Flask apps, with 0 warnings on the originals. Scanners found 11, with 6 warnings. DevGuard was improved using these apps, so expect less on a new one.</p></div>
+<div><strong>10 of 16</strong><p>bugs in the demo shop got a proven fix. The other 6 fixes failed their checks, so DevGuard rejected them. Writing fixes is the AI's weak spot, and the count moves a little between runs.</p></div>
+<div><strong>$0</strong><p>to run. Open-source scanners, GitHub Actions on a public repository, and an open AI model (Qwen3.5-4B). No API key, card or graphics card needed.</p></div>
+</div></section>
+
+<section class="band" id="pipeline"><div class="two">
+<div><h2>It guards the build pipeline too</h2><p class="lead">GitHub pastes pull request titles into build scripts before they run. A title can therefore carry a command. Pipeline Guard follows that text to the script, moves it somewhere harmless, and replays the script to prove the fix.</p>
+<p class="lead">On CodeQL's public test workflows it found 87 of 101 such holes on its first try with files it had never seen, with 19 reports that were not in GitHub's answer key. After improvements the same files give 86 of 101 and 2. On 225 real workflows written by GitHub it reported nothing.</p>
+<p class="lead">This is the newest part. <a href="https://github.com/Leviken24/DEVGUARD/pull/5">See its pull request</a>.</p></div>
+<pre class="diff" tabindex="0" aria-label="Fix for a workflow step"><code>  - name: Greet
+<del>-   run: echo "Thanks for ${{ github.event.pull_request.title }}"</del>
+<ins>+   env:</ins>
+<ins>+     PR_TITLE: ${{ github.event.pull_request.title }}</ins>
+<ins>+   run: echo "Thanks for ${PR_TITLE}"</ins></code></pre>
+</div></section>
+
+<section class="band black" id="video"><div class="vid"><div><h2>See it on a real pull request</h2><p class="lead">A two-minute video of the first version, from 30 December 2026. Automatic attacks came later, so the numbers above are newer.</p><p style="margin-top:14px"><a href="https://github.com/Leviken24/DEVGUARD/pull/1">Open that pull request</a></p></div>
+<video controls preload="metadata" poster="poster.jpg" src="demo.mp4"></video></div></section>
+
+<section class="band slab"><div class="two"><div><h2>What it can't do yet</h2><p class="lead">"Proven" means proven against DevGuard's own attacks. That is strong evidence, but not a guarantee.</p></div>
+<ul class="plain"><li>Automatic attacks work on Flask apps only. Other Python code gets the scanners and the AI.</li><li>It doesn't reach pages that need a special role, such as an administrator.</li><li>It doesn't look for missing permission checks or stored cross-site scripting.</li><li>The AI is small, so a person should read every fix before merging it.</li></ul></div></section>
+</main>
+<footer class="band" style="padding-block:28px"><div><a href="https://github.com/Leviken24/DEVGUARD">Code and instructions</a><a href="https://github.com/Leviken24/DEVGUARD/pull/1">Example review</a><a href="#top">Back to the demo</a><p class="note">The shop in this demo is made up, and was written with bugs on purpose. The login runs on SQLite through sql.js (MIT licence).</p></div></footer>
+<script src="sql-asm.js" defer></script>
+<script>
+{
+const $=i=>document.getElementById(i),esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt()+';'),hot=s=>s===''?'':'<mark>'+esc(s)+'</mark>';
+const REC='These results were recorded by sending the same text to the real code, before and after the fix.';
+const S=[
+{tab:'Login form',title:'Log in without the password',about:'The shop has one customer, asha. You don\'t know the password.',gets:'The question your text becomes for the database',src:'This one is live. Type anything: a real database in your browser answers.',
+ fields:[['Name','user'],['Password','pass']],picks:[['Guess a password',['asha','letmein']],['Comment out the check',["asha' --",'']],['Make it always true',['',"' OR '1'='1"]]],start:1,
+ code:(v,f)=>f?`SELECT name FROM users WHERE name = ? AND password = ?\n\nSent separately, as plain text:\n${hot(v[0])||'(empty)'}\n${hot(v[1])||'(empty)'}`:`SELECT name FROM users WHERE name = '${hot(v[0])}' AND password = '${hot(v[1])}'`,
+ run:login},
+{tab:'Server command',title:'Run a command on the server',about:'This page pings the address you give it.',gets:'What the server runs',src:REC,fields:[['Address','host']],
+ picks:[['A normal address',['example.com'],['PING example.com','PING example.com']],['Add a second command',['example.com; whoami'],['PING example.com\nroot','PING example.com; whoami']],['Hide a command inside',['$(id)'],['PING uid=0(root) gid=0(root) groups=0(root)','PING $(id)']]],start:1,
+ code:(v,f)=>f?`["echo", "PING", "${hot(v[0])}"]\n\nNo shell reads it, so it is one piece of text.`:`sh -c "echo PING ${hot(v[0])}"`,
+ bad:'You ran your own command on the server',badWhy:'The server answered as root, its most powerful user.',ok:'The command is now just text',okWhy:'It is printed back and never run.'},
+{tab:'File download',title:'Read a file you shouldn\'t',about:'This page lets customers download files from one folder.',gets:'The file the app opens',src:REC,fields:[['File name','name']],
+ picks:[['A normal file',['readme.txt'],['Opening hours: 9 to 5.','Opening hours: 9 to 5.']],['Step out of the folder',['../secret.txt'],['admin password: hunter2','404 Not Found']]],start:1,
+ code:(v,f)=>`shop/files/${hot(v[0])}`+(f?'\n\nFirst check: is this still inside shop/files?':''),
+ bad:'You read a secret file',badWhy:'".." means "one folder up", and nothing checked for it.',ok:'The app refuses to open it',okWhy:'The path leads outside the folder, so the answer is "not found".'},
+{tab:'Build pipeline',title:'Attack with a pull request title',about:'A build script thanks people for their pull request. It also holds a secret token.',gets:'The script GitHub runs',src:REC+' The token is a made-up example.',fields:[['Pull request title','title']],
+ picks:[['A normal title',['Fix a typo'],['Thanks for Fix a typo','Thanks for Fix a typo']],['Run a command',['$(whoami)'],['Thanks for root','Thanks for $(whoami)']],['Print the secret token',['"; echo "token: $TOKEN'],['Thanks for \ntoken: ghs_example','Thanks for "; echo "token: $TOKEN']]],start:2,
+ code:(v,f)=>f?`echo "Thanks for \${PR_TITLE}"\n\nPR_TITLE holds: ${hot(v[0])}`:`echo "Thanks for ${hot(v[0])}"`,
+ bad:'Your title ran as a command',badWhy:'GitHub pasted it into the script before the script started.',ok:'The title is now just text',okWhy:'It arrives in a variable, which the script only prints.'}];
+let n=0,fix=0,vals=[],pick=1,db=null,dbErr=false;
+const PASS='blue-kettle-42';
+function login(v,f){
+ if(dbErr)return['','The database could not start','Try another browser, or use the other three tabs.'];
+ if(!db)return['','Starting the database…',''];
+ let row,q="SELECT name FROM users WHERE name = '"+v[0]+"' AND password = '"+v[1]+"'",st;
+ try{
+  st=f?db.prepare('SELECT name FROM users WHERE name = ? AND password = ?',v):db.prepare(q);
+  if(st.step())row=st.get()[0];
+ }catch(e){return['Database error: '+e.message,'Your text broke the question',"That is a warning sign. The text is being read as part of the question, so a better attack could get in."]}
+ finally{if(st)st.free()}
+ const right=v[0]==='asha'&&v[1]===PASS;
+ if(row)return['{"welcome": "'+row+'"}',right?'Logged in with the right password':'You are in, without the password',right?'':'Your text changed the question itself, so the password no longer mattered.'];
+ return['401 Unauthorized','Login refused',f?'The text is only compared with the saved name and password. It can\'t change the question.':'No customer has that name and password.'];
+}
+function draw(){
+ const s=S[n];$('code').innerHTML=s.code(vals,fix);$('b0').setAttribute('aria-pressed',!fix);$('b1').setAttribute('aria-pressed',!!fix);
+ document.querySelectorAll('#try button').forEach((b,i)=>b.setAttribute('aria-pressed',i===pick));
+ const p=s.picks[pick],r=s.run?s.run(vals,fix):[p[2][fix],pick?(fix?s.ok:s.bad):'Everything works as it should',pick?(fix?s.okWhy:s.badWhy):(fix?'The fix leaves normal use alone.':'Now pick an attack.')];
+ $('back').textContent=r[0];$('say').textContent=r[1];$('why').textContent=r[2];
+}
+function setPick(i){pick=i;vals=[...S[n].picks[i][1]];vals.forEach((v,k)=>$('f-'+S[n].fields[k][1]).value=v);draw()}
+function open_(i){
+ n=i;fix=0;const s=S[n];
+ document.querySelectorAll('#tabs button').forEach((b,k)=>{b.setAttribute('aria-selected',k===n);b.tabIndex=k===n?0:-1});
+ $('ttl').textContent=s.title;$('about').textContent=s.about;$('gets').textContent=s.gets;$('src').textContent=s.src;
+ $('fields').innerHTML=s.fields.map((f,k)=>`<label style="${k?'margin-top:12px':''}">${f[0]}<input id="f-${f[1]}" autocomplete="off" autocapitalize="off" spellcheck="false" ${s.run?'':'readonly'}></label>`).join('');
+ $('try').innerHTML=s.picks.map(p=>`<button>${esc(p[0])}</button>`).join('');
+ document.querySelector('#try').previousElementSibling.textContent=s.run?'Or pick one':'Pick what to send';
+ document.querySelectorAll('#try button').forEach((b,k)=>b.onclick=()=>setPick(k));
+ document.querySelectorAll('#fields input').forEach((e,k)=>e.oninput=()=>{vals[k]=e.value;pick=-1;draw()});
+ setPick(s.start);
+}
+$('tabs').innerHTML=S.map(s=>`<button role="tab">${s.tab}</button>`).join('');
+document.querySelectorAll('#tabs button').forEach((b,i)=>{b.onclick=()=>open_(i);b.onkeydown=e=>{const d={ArrowRight:1,ArrowLeft:-1}[e.key];if(d){const k=(i+d+4)%4;open_(k);$('tabs').children[k].focus()}}});
+$('b0').onclick=()=>{fix=0;draw()};$('b1').onclick=()=>{fix=1;draw()};
+$('bars').innerHTML=[['Real bugs found, of 85',85,[['Scanners',70],['DevGuard\'s attacks',80]]],['Safe code wrongly flagged, of 113',113,[['Scanners',76],['DevGuard\'s attacks',0]]]].map(([t,m,r])=>`<div><h3>${t}</h3>${r.map(([a,b])=>`<div class="bar"><div><span>${a}</span><b>${b}</b></div><i><b style="width:${b/m*100}%"></b></i></div>`).join('')}</div>`).join('');
+open_(0);
+addEventListener('DOMContentLoaded',async()=>{try{const Q=await initSqlJs();db=new Q.Database();db.run('CREATE TABLE users (name TEXT, email TEXT, password TEXT)');db.run('INSERT INTO users VALUES (?,?,?)',['asha','asha@example.com',PASS])}catch(e){dbErr=true;console.error(e)}draw()});
+}
+</script></body></html>
