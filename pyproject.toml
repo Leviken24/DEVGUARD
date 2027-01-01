@@ -7,7 +7,7 @@ name = "ai-devguard"
 version = "0.1.0"
 description = "Finds Python security bugs, asks an AI for a fix, and shows the fix only after it passes checks."
 requires-python = ">=3.11"
-dependencies = ["semgrep", "bandit"]
+dependencies = ["semgrep", "bandit", "pyyaml"]
 
 [project.optional-dependencies]
 dev = ["pytest", "flask", "pyyaml"]

@@ -35,6 +35,7 @@ jobs:
       contents: read
     outputs:
       count: ${{ steps.find.outputs.count }}
+      pipeline: ${{ steps.pipeline.outputs.done }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -66,7 +67,7 @@ jobs:
           if [ -n "$FILES" ]; then
             tr ' ' '\0' <<< "$FILES" | tr -d '\n' > changed.txt
           else
-            git -C target diff -z --name-only --diff-filter=ACMR HEAD^1 HEAD -- '*.py' > changed.txt
+            git -C target diff -z --name-only --diff-filter=ACMR HEAD^1 HEAD -- '*.py' '.github/workflows/*' '*action.y*ml' > changed.txt
           fi
       - id: find
         run: |
@@ -81,6 +82,17 @@ jobs:
         with:
           name: findings
           path: out/findings.json
+      - id: pipeline # Reads the workflow files and replays their scripts in a shell that can do nothing.
+        run: |
+          if devguard pipeline --help > /dev/null 2>&1; then
+            devguard pipeline --json --root target --files-from changed.txt --out pipeline/pipeline.json
+            echo "done=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.pipeline.outputs.done == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: pipeline
+          path: pipeline/pipeline.json
 
   propose: # Runs the AI model. Reads the code but never runs it.
     needs: find
@@ -275,10 +287,17 @@ jobs:
         with:
           name: ${{ needs.verify_again.result == 'success' && 'results' || 'findings' }}
           path: out
+      - if: needs.find.outputs.pipeline == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: pipeline
+          path: pipeline
       - run: |
           mv out/*.json results.json
-          PYTHONPATH=tool python -m devguard.cli report --in results.json --out comment.md
-          PYTHONPATH=tool python -m devguard.cli sarif --in results.json --out devguard.sarif
+          extra=()
+          if [ -f pipeline/pipeline.json ]; then extra=(--pipeline pipeline/pipeline.json); fi
+          PYTHONPATH=tool python -m devguard.cli report --in results.json "${extra[@]}" --out comment.md
+          PYTHONPATH=tool python -m devguard.cli sarif --in results.json "${extra[@]}" --out devguard.sarif
       - if: inputs.truth != ''
         env:
           TRUTH: ${{ inputs.truth }}
