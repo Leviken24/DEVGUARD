@@ -1,0 +1,26 @@
+# TEST ONLY, never merge. It checks DevGuard's comment on an unsafe workflow.
+# GitHub runs these two events only from the main branch, so nothing here runs.
+name: Live test
+on:
+  pull_request_target:
+    types: [opened]
+  issue_comment:
+
+permissions: {}
+
+jobs:
+  thanks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Thank the author
+        run: echo "Thanks for ${{ github.event.pull_request.title }}"
+      - name: Read the comment
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const text = "${{ github.event.comment.body }}";
+            console.log(text.length);
+      - name: Keep the title
+        env:
+          TITLE: ${{ github.event.comment.body }}
+        run: echo "NOTE=$TITLE" >> "$GITHUB_ENV"
