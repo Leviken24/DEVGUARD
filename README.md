@@ -192,7 +192,7 @@ This app was written for this project, so these numbers show how the pipeline be
 pip install -e '.[dev]'
 python -m pytest                              # the AI is replaced by a local stand-in
 devguard find demo_app/app.py                 # scan and attack, no AI needed
-devguard pipeline                             # check your workflows, no AI, runs nothing
+devguard pipeline                             # check your workflows, no AI, carries no step out
 bash scripts/start_model.sh                   # Linux x64 only: downloads and starts the AI (2.7 GB)
 devguard run demo_app/app.py                  # everything
 ```

@@ -61,7 +61,7 @@ def main(argv=None):
     command("propose", "ask the AI for verdicts and fixes", takes_input=True)
     command("verify", "test every proposed fix (runs the repo's own code)", takes_input=True)
     command("retry", "ask the AI again about fixes that failed", takes_input=True)
-    command("pipeline", "find and fix holes in GitHub Actions workflows (no AI, runs nothing)", takes_files=True).add_argument(
+    command("pipeline", "find and fix holes in GitHub Actions workflows (no AI, carries no step out)", takes_files=True).add_argument(
         "--json", action="store_true", help="write JSON for the report and sarif commands")
     for name, text in (("report", "write the pull request comment"), ("sarif", "write the results for GitHub's Security tab")):
         command(name, text, takes_input=True).add_argument("--pipeline", help="JSON from the pipeline command, to add to the results")
