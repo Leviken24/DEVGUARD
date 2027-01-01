@@ -83,7 +83,7 @@ footer a{display:inline-block;padding:8px 24px 8px 0}
 <section class="band" id="pipeline"><div class="two">
 <div><h2>It guards the build pipeline too</h2><p class="lead">GitHub pastes pull request titles into build scripts before they run. A title can therefore carry a command. Pipeline Guard follows that text to the script, moves it somewhere harmless, and replays the script to prove the fix.</p>
 <p class="lead">On CodeQL's public test workflows it found 87 of 101 such holes on its first try with files it had never seen, with 19 reports that were not in GitHub's answer key. After improvements the same files give 86 of 101 and 2. On 225 real workflows written by GitHub it reported nothing.</p>
-<p class="lead">This is the newest part. <a href="https://github.com/Leviken24/DEVGUARD/pull/5">See its pull request</a>.</p></div>
+<p class="lead">This is the newest part, live since 1 January 2027. <a href="https://github.com/Leviken24/DEVGUARD/pull/5">See how it was added</a>.</p></div>
 <pre class="diff" tabindex="0" aria-label="Fix for a workflow step"><code>  - name: Greet
 <del>-   run: echo "Thanks for ${{ github.event.pull_request.title }}"</del>
 <ins>+   env:</ins>
