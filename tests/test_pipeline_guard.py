@@ -1,3 +1,4 @@
+import shutil
 from pathlib import Path
 
 import pytest
@@ -5,6 +6,7 @@ import yaml
 
 from devguard.expressions import references, source_of
 from devguard.pipeline import pipeline
+from devguard.replay import _node, replay
 from devguard.report import comment, sarif
 from devguard.shell import MARK, bash_places, dry_run
 
@@ -88,7 +90,7 @@ def test_safe_steps_are_left_alone(tmp_path, steps):
 def test_follows_text_through_outputs_environment_and_jobs():
     items = {i["function"]: i for i in pipeline(DEMO)}
     assert {n: i["status"] for n, i in items.items()} == {
-        "greet / Greet": "proven", "label / Log the topic": "proven", "Print": "proven", "label / Answer": "partly_checked",
+        "greet / Greet": "proven", "label / Log the topic": "proven", "Print": "proven", "label / Answer": "proven",
         "label / Run the command in the comment": "no_fix", "test / Get the pull request": "no_fix"}
     assert items["label / Log the topic"]["trace"] == [
         "github.event.pull_request.title", "env TITLE", "steps.topic.outputs.name", "needs.greet.outputs.topic", "Bash script"]
@@ -161,6 +163,93 @@ def test_odd_files_do_not_stop_it(tmp_path, text):
 def test_report_and_security_tab():
     items = pipeline(DEMO)
     text = comment(items)
-    assert "**6 to review, 3 with a proven fix" in text and "Who can use it" in text and "GREET\\_TOPIC" not in text
+    assert "**6 to review, 4 with a proven fix" in text and "Who can use it" in text and "GREET\\_TOPIC" not in text
     results = sarif(items)["runs"][0]
     assert len(results["results"]) == 6 and {r["id"] for r in results["tool"]["driver"]["rules"]} == {"workflow-injection", "unsafe-checkout"}
+
+
+def script_step(language, script):
+    body = "".join(f"            {line}\n" for line in script.split("\n"))
+    if language == "javascript":
+        return "      - uses: actions/github-script@v8\n        with:\n          script: |\n" + body
+    return f"      - shell: {language}\n        run: |\n" + body
+
+
+TITLE = "${{ github.event.pull_request.title }}"
+
+
+@pytest.mark.parametrize("language, script, result", [
+    ("javascript", f"const t = '{TITLE}';\ncore.info(t);", "const t = process.env.PR_TITLE;\ncore.info(t);"),
+    ("javascript", f"return \"Hi {TITLE}!\"", 'return "Hi " + process.env.PR_TITLE + "!"'),
+    ("javascript", f"core.info(`Hi {TITLE}`)", "core.info(`Hi ${process.env.PR_TITLE}`)"),
+    ("python", f"print('{TITLE}')", "import os\nprint(os.environ[\"PR_TITLE\"])"),
+    ("python", f"import os\nprint('Hi {TITLE}!')", "import os\nprint(('Hi ' + os.environ[\"PR_TITLE\"] + '!'))"),
+    ("python", f'import os\nprint(f"Hi {TITLE}")', "import os\nprint(f\"Hi {os.environ['PR_TITLE']}\")"),
+    ("pwsh", f'Write-Host "Hi {TITLE}"', 'Write-Host "Hi ${env:PR_TITLE}"'),
+    ("pwsh", f"Write-Host 'Hi {TITLE}!'", "Write-Host ('Hi ' + $env:PR_TITLE + '!')"),
+    ("pwsh", f"$t = @'\nHi\n'@\nWrite-Host {TITLE}", "$t = @'\nHi\n'@\nWrite-Host $env:PR_TITLE"),
+])
+def test_proves_fixes_in_other_languages(tmp_path, language, script, result):
+    if language == "pwsh" and not shutil.which("pwsh") or language == "javascript" and not _node():
+        pytest.skip(f"{language} is not installed")
+    item, = check(tmp_path, script_step(language, script))
+    assert item["status"] == "proven", item
+    step, = fixed(tmp_path, item)
+    assert (step.get("run") or step["with"]["script"]).rstrip("\n") == result
+
+
+@pytest.mark.parametrize("language, script", [
+    ("python", f"import os\nos.system('echo {TITLE}')"),
+    ("javascript", f"require('child_process').execSync('echo {TITLE}')"),
+    ("javascript", f"eval('f({TITLE})')"),
+    ("pwsh", f'Invoke-Expression "echo {TITLE}"'),
+])
+def test_never_proves_a_fix_that_still_runs_the_text(tmp_path, language, script):
+    item, = check(tmp_path, script_step(language, script))
+    assert item["status"] in ("rejected", "no_fix"), item
+
+
+@pytest.mark.skipif(not _node(), reason="Node is not installed")
+def test_the_javascript_replay_cannot_write_files_or_start_programs(tmp_path):
+    escape = "const p = this.constructor.constructor('return process')(); const r = p.getBuiltinModule;"
+    target = tmp_path / "made"
+    replay("javascript", [(escape + f"r('fs').writeFileSync('{target}', 'x')", {}),
+                          (escape + f"r('child_process').execSync('touch {target}')", {})])
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("run, result", [
+    ('echo "T=$T" >> "$GITHUB_ENV"', "echo \"T=${T//[$'\\r\\n']/ }\" >> \"$GITHUB_ENV\""),
+    ('echo "T=$(gh pr view 1 --json body --jq .body)" >> $GITHUB_ENV',
+     "echo \"T=$(gh pr view 1 --json body --jq .body | tr -d '\\r\\n')\" >> $GITHUB_ENV"),
+])
+def test_text_cannot_plant_other_variables(tmp_path, run, result):
+    steps = f"      - env:\n          T: ${{{{ github.event.pull_request.body }}}}\n        run: |\n          {run}\n"
+    item, = check(tmp_path, steps)
+    assert (item["category"], item["status"]) == ("environment-injection", "proven"), item
+    step, = fixed(tmp_path, item)
+    assert step["run"].rstrip("\n") == result
+
+
+@pytest.mark.parametrize("run", [
+    "echo \"T=$(echo \"$T\" | tr -d '\\n')\" >> $GITHUB_ENV",
+    "echo T=$T >> $GITHUB_ENV",  # without quotes the shell already joins the lines
+    'echo "N=1" >> $GITHUB_ENV',
+])
+def test_harmless_writes_to_the_environment(tmp_path, run):
+    steps = f"      - env:\n          T: ${{{{ github.event.pull_request.body }}}}\n        run: |\n          {run}\n"
+    assert check(tmp_path, steps) == []
+
+
+def test_a_fixed_end_word_is_reported_for_a_manual_fix(tmp_path):
+    steps = ("      - env:\n          T: ${{ github.event.comment.body }}\n        run: |\n          {\n            echo 'T<<EOF'\n"
+             "            echo \"$T\"\n            echo EOF\n          } >> \"$GITHUB_ENV\"\n")
+    item, = check(tmp_path, steps, on="issue_comment")
+    assert item["category"] == "environment-injection" and item["checks"] == {"attack_worked_before": True} and item["status"] == "no_fix"
+
+
+@pytest.mark.parametrize("path, reported", [("", True), ("        path: ${{ runner.temp }}/build\n", False)])
+def test_running_code_next_to_a_strangers_build(tmp_path, path, reported):
+    steps = ("      - uses: actions/download-artifact@v8\n        with:\n          run-id: ${{ github.event.workflow_run.id }}\n"
+             + ("  " + path if path else "") + "      - run: npm test\n")
+    assert [i["category"] for i in check(tmp_path, steps, on="workflow_run")] == ["poisoned-artifact"] * reported

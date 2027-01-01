@@ -1,8 +1,8 @@
 """Understand just enough Bash and JavaScript to replace text inside a script safely,
 and run a Bash script without letting it do anything.
 """
-import os
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -142,10 +142,10 @@ def javascript_edits(script, spans, names):
     i, n, quote, opened = 0, len(script), None, 0
     while i < n:
         if i in at:
-            end, (name, whole_object) = at[i]
+            end, name = at[i]
             value = f"process.env.{name}"
             if quote is None:
-                edits.append((i, end, f"JSON.parse({value})" if whole_object else value))
+                edits.append((i, end, f"JSON.parse({value})"))  # without quotes, the text had to be a plain value
             elif quote == "`":
                 edits.append((i, end, f"${{{value}}}"))
             elif quote in ("//", "/*"):
@@ -154,9 +154,12 @@ def javascript_edits(script, spans, names):
                 edits.append((opened, end + 1, value))
             else:
                 close = re.compile(r"(?:\\.|[^\\" + quote + r"\n])*" + quote).match(script, end)
-                before = script[:opened].rstrip()[-1:]
+                before = script[:opened].rstrip()
                 after = script[close.end():].lstrip()[:1] if close else "."
-                if not close or after not in ("", ",", ";", ")", "}", "]") or before not in ("(", ",", "=", "[", ":", "{"):
+                new_line = close and re.match(r"[ \t]*(?://.*)?(?:\n|$)", script[close.end():]) and after not in tuple(".([`*/%")
+                # Joining with + is only the same where nothing binds tighter to the text.
+                if not close or not (new_line or after in tuple(",;)}]+:")) \
+                        or not (before[-1:] in tuple("(,=[:{+;}?") or re.search(r"\breturn$", before) or not before):
                     return None
                 edits.append((i, end, f"{quote} + {value} + {quote}"))
             i = end
@@ -181,10 +184,22 @@ def javascript_edits(script, spans, names):
 
 
 def dry_run(script, env):
-    """Run a script in a Bash that can do nothing, and return (marker ran, commands it ran), or None.
+    """(marker ran, commands it ran) from a Bash that can do nothing, or None."""
+    result = _restricted(script, env)
+    return result and result[:2]
+
+
+def dry_output(script, env):
+    """What a script prints in a Bash that can do nothing."""
+    result = _restricted(script, env)
+    return result[2] if result else ""
+
+
+def _restricted(script, env):
+    """Run a script in a Bash that can do nothing.
 
     Restricted Bash refuses files, paths and output redirection. The only program it can find is
-    the marker; every other command is accepted and ignored. So no step is really carried out.
+    the marker, plus tr, which only changes text; every other command is accepted and ignored. So no step is really carried out.
     """
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -193,18 +208,17 @@ def dry_run(script, env):
         marker = tmp / "bin" / MARK
         marker.write_text(f'#!/bin/sh\n: > "{tmp}/hit"\n')
         marker.chmod(marker.stat().st_mode | stat.S_IXUSR)
+        if tr := shutil.which("tr"):
+            (tmp / "bin" / "tr").symlink_to(tr)
         (tmp / "script").write_text("enable -n kill\ncommand_not_found_handle() { return 0; }\nset -x\n" + script,
                                     encoding="utf-8")
         try:
             done = subprocess.run(["/bin/bash", "--noprofile", "--norc", "-r", str(tmp / "script")], cwd=tmp / "work",
                                   env={"PATH": str(tmp / "bin"), "PS4": "+ ", **env}, stdin=subprocess.DEVNULL,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=10,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
                                   start_new_session=True)
         except (OSError, ValueError, subprocess.TimeoutExpired):
             return None
         errors = done.stderr.decode("utf-8", "replace")
-        return (tmp / "hit").exists(), [line for line in errors.splitlines() if re.match(r"\++ ", line)]
-
-
-def can_dry_run():
-    return os.path.exists("/bin/bash")
+        ran = [line for line in errors.splitlines() if re.match(r"\++ ", line)]
+        return (tmp / "hit").exists(), ran, done.stdout[:10 ** 6].decode("utf-8", "replace")

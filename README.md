@@ -117,23 +117,37 @@ Pipeline Guard works on every changed workflow or action file:
 +        run: echo "Thanks for ${PR_TITLE}"
 ```
 
-The replay carries nothing out. It uses Bash's restricted mode, where the only program that exists is a harmless marker. This part needs no AI. It also reports jobs that download a stranger's code and run it next to your secrets, but that needs a manual fix.
+The replay needs no AI and carries nothing out:
 
-**Tested on [CodeQL's own test workflows](https://github.com/github/codeql/tree/main/actions/ql/test/query-tests/Security/CWE-094)**, with GitHub's expected results as the answer key:
+| Language | How a fix is proven |
+|---|---|
+| Bash | Runs in Bash's restricted mode, where the only programs are a harmless marker and `tr` |
+| JavaScript (`actions/github-script`) | Runs in Node with a fake GitHub client, and with no right to write files or start programs |
+| Python, PowerShell | Not run. Their own parser says whether the hostile text became a command |
 
-| | Holes found | Steps reported that are not in the key |
-|---|---|---|
-| 55 files kept aside, first try | 87 of 101 | 19 |
-| The same files after fixing what that showed | 87 of 101 | 2 |
-| 55 files used while building | 135 of 144 | 1 |
+It looks for three kinds of hole:
 
-- The first row is the fair score. The other two rows come from files that had already been looked at.
-- Some misses are on purpose. Pipeline Guard calls a step harmless when a condition lets in only people with write access, or when only a fixed branch name can arrive. CodeQL still lists those with a lower rating.
+| Hole | Fix |
+|---|---|
+| Text that becomes part of a script (CWE-94) | Rewritten and proven |
+| Text with a line break that plants extra variables through `GITHUB_ENV` (CWE-77) | Rewritten and proven for one-line values. Blocks with a fixed end word, and `GITHUB_PATH`, need a manual fix |
+| A stranger's code, or files from their build, that run next to your secrets (CWE-829) | Explained, needs a manual fix |
+
+**Tested on [CodeQL's own test workflows](https://github.com/github/codeql/tree/main/actions/ql/test/query-tests/Security)**, with GitHub's expected results as the answer key. Half of the files were kept aside. The first try on those is the fair score, because after that the files had been looked at:
+
+| Kind of hole | First try on unseen files | Not in the key | Same files now | Not in the key |
+|---|---|---|---|---|
+| Text that becomes a command | 87 of 101 | 19 | 86 of 101 | 2 |
+| Text that plants variables | 14 of 29 | 3 | 20 of 29 | 1 |
+| A stranger's code that runs | 11 of 18 | 6 | 15 of 18 | 2 |
+
+- Some misses are on purpose. Pipeline Guard calls a step harmless when a condition lets in only people with write access, or when only a fixed branch name can arrive. CodeQL still lists those, often with a lower rating.
+- The third row uses copies with every `actions/checkout` pinned to an old version. Since July 2026 current versions refuse a fork's code by themselves, and Pipeline Guard takes that into account.
 - On 225 real workflows written by GitHub (its [starter workflows](https://github.com/actions/starter-workflows) and CodeQL's own), it reported nothing.
 
 [`benchmarks/codeql_actions.py`](benchmarks/codeql_actions.py) repeats the test in seconds. To see it work, run `devguard pipeline --root demo_app/pipeline`.
 
-**Limits:** Only Bash scripts are replayed. Fixes for JavaScript and PowerShell steps are shown as "partly checked", and Python steps need a manual fix. It knows a handful of popular actions, so it misses text that comes out of others. It assumes that inputs typed in by hand (`workflow_dispatch`) come from people you trust.
+**Limits:** It knows a handful of popular actions, so it misses text that comes out of others. It assumes that inputs typed in by hand (`workflow_dispatch`) come from people you trust, and that a label means someone you trust looked at the code. Without Node or PowerShell on the machine, those fixes are marked "partly checked".
 
 ## Results on the demo app
 
