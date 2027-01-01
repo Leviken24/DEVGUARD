@@ -4,6 +4,8 @@
 
 It attacks a copy of your app on every pull request, shows the exact request that got in, asks an AI for a fix, and shows the fix **only after the same attacks fail against it**.
 
+**[Try the live demo](https://leviken24.github.io/DEVGUARD/)**: break into a small shop yourself, then switch on the fix.
+
 It also guards the pipeline itself: [Pipeline Guard](#pipeline-guard) finds and fixes holes in your GitHub Actions workflows.
 
 It costs nothing to run: open-source scanners, GitHub Actions on a public repository, and a small open AI model (Qwen3.5-4B) that runs inside the Actions job itself. No API key, account, card or GPU is needed.
